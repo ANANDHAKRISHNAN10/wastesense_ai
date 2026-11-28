@@ -61,6 +61,9 @@ class CentralController:
         self.running = False
         self._thread_local = threading.local()
         self._last_sent_fills: dict[int, float] = {}
+        self._frame_lock = threading.Lock()
+        self._pending_frame_jpg: bytes | None = None
+        self._frame_event = threading.Event()
 
     def _get_session(self) -> requests.Session:
         session = getattr(self._thread_local, "session", None)
@@ -69,12 +72,28 @@ class CentralController:
             self._thread_local.session = session
         return session
 
-    def _post_json(self, path: str, payload: dict, timeout: float = 2.0):
+    def _post_json(self, path: str, payload: dict, timeout: float = 5.0):
         try:
             return self._get_session().post(f"{self.api_url}{path}", json=payload, timeout=timeout)
         except Exception as exc:
             logger.warning("Backend POST %s failed: %s", path, exc)
             return None
+
+    def _frame_upload_loop(self):
+        """Uploads the latest annotated JPEG frame asynchronously without blocking detection."""
+        session = self._get_session()
+        while self.running:
+            if not self._frame_event.wait(timeout=0.5):
+                continue
+            self._frame_event.clear()
+            with self._frame_lock:
+                payload = self._pending_frame_jpg
+                self._pending_frame_jpg = None
+            if payload:
+                try:
+                    session.post(f"{self.api_url}/api/stream/frame", data=payload, timeout=2.5)
+                except Exception:
+                    pass
 
     def _background_monitor(self):
         """Monitors hardware heartbeat, bin fill sensors, E-Stop, and manual overrides."""
@@ -86,11 +105,11 @@ class CentralController:
                 session.post(
                     f"{self.api_url}/api/control/heartbeat",
                     params={"connected": hw_ok, "mode": mode},
-                    timeout=1.5,
+                    timeout=4.0,
                 )
 
                 # Poll dashboard control state (E-Stop, Emptied Bins & Manual Override)
-                resp = session.get(f"{self.api_url}/api/control/state", timeout=1.5)
+                resp = session.get(f"{self.api_url}/api/control/state", timeout=4.0)
                 if resp.ok:
                     state = resp.json()
                     if state.get("estop") and not self.hw.estop_active:
@@ -103,13 +122,13 @@ class CentralController:
                         for bin_id in emptied_bins:
                             self.hw.reset_bin_fill(int(bin_id))
                             self._last_sent_fills[int(bin_id)] = 0.0
-                        session.post(f"{self.api_url}/api/control/emptied-bins/clear", timeout=1.5)
+                        session.post(f"{self.api_url}/api/control/emptied-bins/clear", timeout=4.0)
 
                     manual_bin = state.get("manual_sort_bin")
                     if manual_bin is not None:
                         logger.info("Executing MANUAL OVERRIDE -> Bin %d", manual_bin)
                         self.hw.sort_item(int(manual_bin), travel_delay_ms=0)
-                        clear_resp = session.post(f"{self.api_url}/api/control/manual-sort/clear", timeout=1.5)
+                        clear_resp = session.post(f"{self.api_url}/api/control/manual-sort/clear", timeout=4.0)
                         if not clear_resp.ok:
                             logger.warning("Failed to clear manual sort state: %s", clear_resp.status_code)
 
@@ -155,15 +174,15 @@ class CentralController:
                     self._get_session().post(
                         f"{self.api_url}/api/detections/{event_id}/image",
                         files={"file": (img_path.name, f, "image/jpeg")},
-                        timeout=3.0,
+                        timeout=10.0,
                     )
 
     def run(self):
         self.hw.connect()
         self.stream.start()
         self.running = True
-        monitor_thread = threading.Thread(target=self._background_monitor, daemon=True)
-        monitor_thread.start()
+        threading.Thread(target=self._background_monitor, daemon=True).start()
+        threading.Thread(target=self._frame_upload_loop, daemon=True).start()
         logger.info("AI WasteSense Central Controller running. Press 'q' in window or Ctrl+C to stop.")
 
         session = self._get_session()
@@ -217,10 +236,9 @@ class CentralController:
                 if now - last_push >= 0.066:
                     ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
                     if ok_enc:
-                        try:
-                            session.post(f"{self.api_url}/api/stream/frame", data=buf.tobytes(), timeout=0.4)
-                        except Exception:
-                            pass
+                        with self._frame_lock:
+                            self._pending_frame_jpg = buf.tobytes()
+                        self._frame_event.set()
                     last_push = now
 
                 if not self.headless:
@@ -233,11 +251,12 @@ class CentralController:
             logger.info("Interrupted by user. Shutting down...")
         finally:
             self.running = False
+            self._frame_event.set()
             try:
                 session.post(
                     f"{self.api_url}/api/control/heartbeat",
                     params={"connected": False, "mode": "offline"},
-                    timeout=1.0,
+                    timeout=2.0,
                 )
             except Exception:
                 pass
