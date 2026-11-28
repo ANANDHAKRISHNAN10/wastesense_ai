@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+.env*
+wastesense.db
+uploads/review_images/*.jpg
+uploads/review_images/*.jpeg
+uploads/review_images/*.png
+uploads/review_images/*.webp

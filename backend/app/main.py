@@ -13,7 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import create_access_token, get_current_admin, hash_password, verify_password
-from app.config import BIN_FULL_THRESHOLD_PCT, DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER, UPLOAD_DIR
+from app.config import BIN_FULL_THRESHOLD_PCT, CORS_ORIGINS, DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER, UPLOAD_DIR
 from app.database import Base, SessionLocal, engine, get_db
 from app.models import AdminUser, BinStatus, WasteEvent
 from app.schemas import (
@@ -63,7 +63,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict to your React dashboard URL in production
+    allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
