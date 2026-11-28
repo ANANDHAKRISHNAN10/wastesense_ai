@@ -1,0 +1,28 @@
+path: ./data/processed
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: banana_peel
+  1: vegetable_waste
+  2: food_scraps
+  3: newspaper
+  4: cardboard_box
+  5: paper_cup
+  6: plastic_water_bottle
+  7: plastic_bag
+  8: plastic_container
+  9: aluminium_can
+  10: tin_can
+  11: glass_bottle
+  12: glass_jar
+  13: electronic_circuit_board
+  14: usb_cable
+  15: mobile_charger
+  16: battery
+  17: medicine_blister_pack
+  18: aerosol_can
+  19: face_mask
+  20: used_tissue
+  21: diaper

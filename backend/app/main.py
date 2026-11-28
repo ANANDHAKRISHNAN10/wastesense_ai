@@ -1,0 +1,365 @@
+import asyncio
+from fastapi import Request
+from fastapi.responses import StreamingResponse
+
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import shutil
+
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.auth import create_access_token, get_current_admin, hash_password, verify_password
+from app.config import BIN_FULL_THRESHOLD_PCT, DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER, UPLOAD_DIR
+from app.database import Base, SessionLocal, engine, get_db
+from app.models import AdminUser, BinStatus, WasteEvent
+from app.schemas import (
+    BinSensorUpdate,
+    BinStatusResponse,
+    DetectionCreate,
+    DetectionResponse,
+    ReviewCorrection,
+    TokenResponse,
+)
+from app.ws_manager import ws_manager
+
+DEFAULT_BINS = [
+    (1, "Biodegradable"), (2, "Paper"), (3, "Plastic"),
+    (4, "Metal"), (5, "Glass"), (6, "E-waste"),
+    (7, "Hazardous"), (8, "Sanitary"), (9, "Other/Unknown"),
+]
+
+
+def seed_initial_data():
+    db = SessionLocal()
+    try:
+        for bin_id, category in DEFAULT_BINS:
+            if not db.get(BinStatus, bin_id):
+                db.add(BinStatus(bin_id=bin_id, category_name=category))
+
+        if not db.query(AdminUser).filter(AdminUser.username == DEFAULT_ADMIN_USER).first():
+            db.add(AdminUser(username=DEFAULT_ADMIN_USER, hashed_password=hash_password(DEFAULT_ADMIN_PASS)))
+        db.commit()
+    finally:
+        db.close()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    seed_initial_data()
+    yield
+
+
+app = FastAPI(
+    title="AI WasteSense Backend API",
+    description="REST & WebSocket backend for intelligent waste identification, segregation, and analytics.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Restrict to your React dashboard URL in production
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR.parent)), name="uploads")
+
+
+# ---------------- AUTHENTICATION ----------------
+
+@app.post("/api/auth/token", response_model=TokenResponse, tags=["Authentication"])
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = db.query(AdminUser).filter(AdminUser.username == form_data.username).first()
+    if not user or not verify_password(form_data.password, user.hashed_password):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect username or password")
+    return TokenResponse(access_token=create_access_token(subject=user.username))
+
+
+# ---------------- DETECTION INGESTION & REVIEW ----------------
+
+@app.post("/api/detections", response_model=DetectionResponse, status_code=201, tags=["Detections"])
+async def create_detection(payload: DetectionCreate, db: Session = Depends(get_db)):
+    bin_obj = db.get(BinStatus, payload.destination_bin_id)
+    if not bin_obj:
+        raise HTTPException(status_code=404, detail=f"Bin {payload.destination_bin_id} not found")
+
+    event = WasteEvent(**payload.model_dump())
+    db.add(event)
+
+    if payload.sorting_success:
+        bin_obj.item_count += 1
+        bin_obj.updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(event)
+
+    await ws_manager.broadcast({
+        "type": "NEW_DETECTION",
+        "data": DetectionResponse.model_validate(event).model_dump(mode="json"),
+    })
+    return event
+
+
+@app.post("/api/detections/{event_id}/image", response_model=DetectionResponse, tags=["Detections"])
+def upload_review_image(event_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    event = db.get(WasteEvent, event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Detection event not found")
+
+    ext = Path(file.filename or "image.jpg").suffix.lower() or ".jpg"
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        raise HTTPException(status_code=400, detail="Unsupported image format")
+
+    filename = f"event_{event_id}_{int(datetime.now(timezone.utc).timestamp())}{ext}"
+    dest_path = UPLOAD_DIR / filename
+    with dest_path.open("wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    event.image_path = f"/uploads/review_images/{filename}"
+    event.is_uncertain = True
+    db.commit()
+    db.refresh(event)
+    return event
+
+
+@app.get("/api/detections/recent", response_model=list[DetectionResponse], tags=["Detections"])
+def get_recent_detections(limit: int = Query(25, ge=1, le=200), db: Session = Depends(get_db)):
+    return db.query(WasteEvent).order_by(WasteEvent.timestamp.desc()).limit(limit).all()
+
+
+@app.get("/api/detections/failures", response_model=list[DetectionResponse], tags=["Detections"])
+def get_sorting_failures(limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db)):
+    return (
+        db.query(WasteEvent)
+        .filter(WasteEvent.sorting_success == False)
+        .order_by(WasteEvent.timestamp.desc())
+        .limit(limit)
+        .all()
+    )
+
+
+@app.get("/api/detections/uncertain", response_model=list[DetectionResponse], tags=["Detections"])
+def get_uncertain_items(unreviewed_only: bool = True, db: Session = Depends(get_db)):
+    query = db.query(WasteEvent).filter(WasteEvent.is_uncertain == True)
+    if unreviewed_only:
+        query = query.filter(WasteEvent.reviewed == False)
+    return query.order_by(WasteEvent.timestamp.desc()).limit(100).all()
+
+
+@app.patch("/api/detections/{event_id}/review", response_model=DetectionResponse, tags=["Admin"])
+def review_uncertain_item(
+    event_id: int,
+    payload: ReviewCorrection,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_admin),
+):
+    event = db.get(WasteEvent, event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Detection event not found")
+    event.corrected_category = payload.corrected_category
+    event.reviewed = True
+    db.commit()
+    db.refresh(event)
+    return event
+
+
+# ---------------- BIN CAPACITY & SENSOR ALERTS ----------------
+
+@app.get("/api/bins", response_model=list[BinStatusResponse], tags=["Bins"])
+def get_all_bins(db: Session = Depends(get_db)):
+    return db.query(BinStatus).order_by(BinStatus.bin_id.asc()).all()
+
+
+@app.post("/api/bins/{bin_id}/sensor", response_model=BinStatusResponse, tags=["Bins"])
+async def update_bin_sensor(bin_id: int, payload: BinSensorUpdate, db: Session = Depends(get_db)):
+    bin_obj = db.get(BinStatus, bin_id)
+    if not bin_obj:
+        raise HTTPException(status_code=404, detail=f"Bin {bin_id} not found")
+
+    bin_obj.fill_level_pct = payload.fill_level_pct
+    bin_obj.is_full = payload.fill_level_pct >= BIN_FULL_THRESHOLD_PCT
+    bin_obj.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(bin_obj)
+
+    await ws_manager.broadcast({
+        "type": "BIN_ALERT" if bin_obj.is_full else "BIN_UPDATE",
+        "data": BinStatusResponse.model_validate(bin_obj).model_dump(mode="json"),
+    })
+    return bin_obj
+
+
+@app.post("/api/bins/{bin_id}/empty", response_model=BinStatusResponse, tags=["Admin"])
+async def reset_bin_capacity(
+    bin_id: int,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_admin),
+):
+    bin_obj = db.get(BinStatus, bin_id)
+    if not bin_obj:
+        raise HTTPException(status_code=404, detail=f"Bin {bin_id} not found")
+    bin_obj.fill_level_pct = 0.0
+    bin_obj.is_full = False
+    bin_obj.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(bin_obj)
+
+    await ws_manager.broadcast({
+        "type": "BIN_UPDATE",
+        "data": BinStatusResponse.model_validate(bin_obj).model_dump(mode="json"),
+    })
+    return bin_obj
+
+
+# ---------------- ANALYTICS & REPORTS ----------------
+
+@app.get("/api/analytics/summary", tags=["Analytics"])
+def get_analytics_summary(db: Session = Depends(get_db)):
+    total = db.query(func.count(WasteEvent.id)).scalar() or 0
+    failures = db.query(func.count(WasteEvent.id)).filter(WasteEvent.sorting_success == False).scalar() or 0
+
+    cat_rows = (
+        db.query(WasteEvent.category, func.count(WasteEvent.id))
+        .group_by(WasteEvent.category)
+        .all()
+    )
+    category_counts = {cat: count for cat, count in cat_rows}
+
+    conf_stats = db.query(
+        func.avg(WasteEvent.confidence_score),
+        func.min(WasteEvent.confidence_score),
+        func.max(WasteEvent.confidence_score),
+    ).first()
+
+    return {
+        "total_waste_processed": total,
+        "sorting_failures": failures,
+        "sorting_success_rate_pct": round(((total - failures) / total) * 100, 2) if total else 100.0,
+        "category_wise_statistics": category_counts,
+        "confidence_statistics": {
+            "average": round(float(conf_stats[0] or 0.0), 4),
+            "min": round(float(conf_stats[1] or 0.0), 4),
+            "max": round(float(conf_stats[2] or 0.0), 4),
+        },
+    }
+
+
+@app.get("/api/analytics/reports", tags=["Analytics"])
+def get_segregation_reports(period: str = Query("daily", pattern="^(daily|weekly)$"), db: Session = Depends(get_db)):
+    days = 1 if period == "daily" else 7
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+
+    events = db.query(WasteEvent).filter(WasteEvent.timestamp >= since).all()
+    by_category: dict[str, int] = {}
+    succeeded = 0
+    failed = 0
+
+    for ev in events:
+        by_category[ev.category] = by_category.get(ev.category, 0) + 1
+        if ev.sorting_success:
+            succeeded += 1
+        else:
+            failed += 1
+
+    return {
+        "period": period,
+        "since_utc": since.isoformat(),
+        "total_items": len(events),
+        "succeeded": succeeded,
+        "failed": failed,
+        "category_breakdown": by_category,
+    }
+
+
+# ---------------- WEBSOCKET ----------------
+
+@app.websocket("/ws/live")
+async def websocket_live_updates(websocket: WebSocket):
+    await ws_manager.connect(websocket)
+    try:
+        while True:
+            await websocket.receive_text()  # Keep connection alive
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
+        # ---------------- LIVE MJPEG STREAM & SYSTEM CONTROL ----------------
+
+latest_jpeg_frame: bytes | None = None
+control_state = {
+    "estop": False,
+    "hardware_connected": False,
+    "hardware_mode": "unknown",
+    "manual_sort_bin": None,
+}
+
+
+@app.post("/api/stream/frame", tags=["Stream"])
+async def push_frame(request: Request):
+    global latest_jpeg_frame
+    latest_jpeg_frame = await request.body()
+    return {"ok": True}
+
+
+@app.get("/video_feed", tags=["Stream"])
+async def video_feed():
+    async def frame_generator():
+        while True:
+            if latest_jpeg_frame is not None:
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + latest_jpeg_frame + b"\r\n"
+                )
+            await asyncio.sleep(0.05)  # ~20 FPS stream to browser
+
+    return fastapi.responses.StreamingResponse(
+        frame_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.get("/api/control/state", tags=["Control"])
+def get_control_state():
+    return control_state
+
+
+@app.post("/api/control/heartbeat", tags=["Control"])
+def update_hardware_heartbeat(connected: bool, mode: str = "simulated"):
+    control_state["hardware_connected"] = connected
+    control_state["hardware_mode"] = mode
+    return control_state
+
+
+@app.post("/api/control/estop", tags=["Control"])
+async def trigger_estop(_: AdminUser = Depends(get_current_admin)):
+    control_state["estop"] = True
+    await ws_manager.broadcast({"type": "SYSTEM_ESTOP", "data": control_state})
+    return control_state
+
+
+@app.post("/api/control/resume", tags=["Control"])
+async def resume_system(_: AdminUser = Depends(get_current_admin)):
+    control_state["estop"] = False
+    await ws_manager.broadcast({"type": "SYSTEM_RESUME", "data": control_state})
+    return control_state
+
+
+@app.post("/api/control/manual-sort/{bin_id}", tags=["Control"])
+def request_manual_sort(bin_id: int, _: AdminUser = Depends(get_current_admin)):
+    if not 1 <= bin_id <= 9:
+        raise HTTPException(status_code=400, detail="bin_id must be 1-9")
+    control_state["manual_sort_bin"] = bin_id
+    return {"queued_bin_id": bin_id}
+
+
+@app.post("/api/control/manual-sort/clear", tags=["Control"])
+def clear_manual_sort():
+    control_state["manual_sort_bin"] = None
+    return {"ok": True}

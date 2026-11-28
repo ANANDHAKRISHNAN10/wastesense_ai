@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 21
+names: ['Match_Box', 'aluminium_foil', 'cigarette_packet', 'cloth', 'cotton', 'glass', 'glass_bottle', 'medicine_wrapper', 'metal', 'newspaper', 'nylon', 'paper', 'paper_cardboard', 'paper_cup', 'plastic', 'plastic carry', 'plastic_bottle', 'plastic_container', 'plastic_sack', 'rubber', 'thermocol']
+
+roboflow:
+  workspace: jadavpur-university-vlvoc
+  project: waste-detection-vlpz1
+  version: 5
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/jadavpur-university-vlvoc/waste-detection-vlpz1/dataset/5

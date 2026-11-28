@@ -1,0 +1,73 @@
+import type { AnalyticsSummary, DetectionEvent, WasteCategory } from "../types/waste";
+import { API_BASE } from "../services/api";
+
+const CATEGORIES: WasteCategory[] = [
+  "Biodegradable", "Paper", "Plastic", "Metal", "Glass", "E-waste", "Hazardous", "Sanitary", "Other/Unknown",
+];
+
+interface Props {
+  summary: AnalyticsSummary | null;
+  uncertain: DetectionEvent[];
+  isAdmin: boolean;
+  onReview: (id: number, cat: WasteCategory) => Promise<void>;
+}
+
+export default function ModelInfoPage({ summary, uncertain, isAdmin, onReview }: Props) {
+  const conf = summary?.confidence_statistics;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500 uppercase">Active Model</p>
+          <p className="text-lg font-bold text-slate-900 mt-1">YOLO26n (ONNX)</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500 uppercase">Avg Confidence</p>
+          <p className="text-lg font-bold text-emerald-600 mt-1">{conf ? `${(conf.average * 100).toFixed(1)}%` : "—"}</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500 uppercase">Min / Max Conf</p>
+          <p className="text-lg font-bold text-slate-800 mt-1">
+            {conf ? `${(conf.min * 100).toFixed(0)}% / ${(conf.max * 100).toFixed(0)}%` : "—"}
+          </p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500 uppercase">Pending Review</p>
+          <p className="text-lg font-bold text-amber-600 mt-1">{uncertain.length}</p>
+        </div>
+      </div>
+
+      <div className="bg-white p-5 rounded-xl border border-slate-200">
+        <h3 className="font-semibold text-slate-800 mb-3">Uncertain / Unknown Detections (Active Learning Queue)</h3>
+        {uncertain.length === 0 ? (
+          <p className="text-sm text-slate-400">No unreviewed uncertain detections.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {uncertain.map((ev) => (
+              <div key={ev.id} className="border border-slate-200 rounded-lg p-3 space-y-2">
+                {ev.image_path && (
+                  <img src={`${API_BASE}${ev.image_path}`} alt={ev.object_name} className="w-full h-36 object-cover rounded bg-slate-100" />
+                )}
+                <div className="text-sm font-medium">{ev.object_name} ({(ev.confidence_score * 100).toFixed(1)}%)</div>
+                <div className="text-xs text-slate-500">Predicted: {ev.category}</div>
+                {isAdmin ? (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => e.target.value && onReview(ev.id, e.target.value as WasteCategory)}
+                    className="w-full text-xs border border-slate-300 rounded p-1.5 bg-white"
+                  >
+                    <option value="" disabled>Assign correct label...</option>
+                    {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                ) : (
+                  <p className="text-xs text-amber-600">Log in as Admin to relabel.</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
