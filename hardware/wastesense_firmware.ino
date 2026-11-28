@@ -111,12 +111,14 @@ void loop() {
       } else if (inputBuffer.startsWith("SORT:")) {
         int firstColon = inputBuffer.indexOf(':');
         int secondColon = inputBuffer.indexOf(':', firstColon + 1);
-        int binId = inputBuffer.substring(firstColon + 1, secondColon).toInt();
+        int binId = (secondColon > 0)
+          ? inputBuffer.substring(firstColon + 1, secondColon).toInt()
+          : inputBuffer.substring(firstColon + 1).toInt();
         int delayMs = (secondColon > 0) ? inputBuffer.substring(secondColon + 1).toInt() : 0;
         executeSort(binId, delayMs);
       }
       inputBuffer = "";
-    } else {
+    } else if (c != '\r' && inputBuffer.length() < 64) {
       inputBuffer += c;
     }
   }

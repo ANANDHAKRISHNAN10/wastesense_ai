@@ -2,6 +2,7 @@ import random
 import shutil
 from pathlib import Path
 
+
 def split_dataset(
     raw_dir: str = "data/raw",
     out_dir: str = "data/processed",
@@ -11,9 +12,14 @@ def split_dataset(
 ):
     raw_img_dir = Path(raw_dir) / "images"
     raw_lbl_dir = Path(raw_dir) / "labels"
-    image_exts = {".jpg", ".jpeg", ".png", ".webp"}
+    if not raw_img_dir.exists():
+        raise FileNotFoundError(f"Raw images directory not found: '{raw_img_dir}'")
 
-    images = [p for p in raw_img_dir.iterdir() if p.suffix.lower() in image_exts]
+    image_exts = {".jpg", ".jpeg", ".png", ".webp"}
+    images = [p for p in raw_img_dir.iterdir() if p.is_file() and p.suffix.lower() in image_exts]
+    if not images:
+        raise RuntimeError(f"No images found in '{raw_img_dir}'")
+
     random.Random(seed).shuffle(images)
 
     n_total = len(images)
@@ -22,13 +28,13 @@ def split_dataset(
 
     splits = {
         "train": images[:n_train],
-        "val": images[n_train : n_train + n_val],
+        "valid": images[n_train : n_train + n_val],
         "test": images[n_train + n_val :],
     }
 
     for split_name, files in splits.items():
-        img_dest = Path(out_dir) / "images" / split_name
-        lbl_dest = Path(out_dir) / "labels" / split_name
+        img_dest = Path(out_dir) / split_name / "images"
+        lbl_dest = Path(out_dir) / split_name / "labels"
         img_dest.mkdir(parents=True, exist_ok=True)
         lbl_dest.mkdir(parents=True, exist_ok=True)
 
@@ -38,8 +44,11 @@ def split_dataset(
             if lbl_path.exists():
                 shutil.copy2(lbl_path, lbl_dest / lbl_path.name)
 
-    print(f"Dataset split complete: train={len(splits['train'])}, val={len(splits['val'])}, test={len(splits['test'])}")
+    print(
+        f"Dataset split complete: train={len(splits['train'])}, "
+        f"valid={len(splits['valid'])}, test={len(splits['test'])}"
+    )
+
 
 if __name__ == "__main__":
     split_dataset()
-    

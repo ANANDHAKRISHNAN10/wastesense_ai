@@ -15,7 +15,6 @@ class WasteInfo:
 
 # Map specific YOLO class names -> (Category, Bin ID, Bin Name, BGR Color)
 OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
-  OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
     # Paper
     "Match_Box": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
     "cigarette_packet": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
@@ -27,6 +26,7 @@ OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
     # Plastic
     "nylon": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
+    "plastic carry": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic_carry": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic_bottle": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic_container": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
@@ -52,10 +52,23 @@ OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
 
 UNKNOWN_WASTE = WasteInfo("Other/Unknown", 9, "Bin 9 - Black (Manual Check)", (60, 60, 60))
 
+_NORMALIZED_WASTE: Dict[str, WasteInfo] = {
+    k.strip().lower().replace(" ", "_"): v for k, v in OBJECT_TO_WASTE.items()
+}
+
+
+def lookup_waste_info(object_name: str) -> WasteInfo:
+    """Finds WasteInfo for a YOLO class name, tolerating case and space/underscore differences."""
+    if object_name in OBJECT_TO_WASTE:
+        return OBJECT_TO_WASTE[object_name]
+    normalized = object_name.strip().lower().replace(" ", "_")
+    return _NORMALIZED_WASTE.get(normalized, UNKNOWN_WASTE)
+
+
 def resolve_decision(object_name: str, confidence: float) -> dict:
     """Applies 3-tier confidence gating and returns structured sorting instructions."""
     if confidence >= HIGH_CONF_THRESHOLD:
-        info = OBJECT_TO_WASTE.get(object_name, UNKNOWN_WASTE)
+        info = lookup_waste_info(object_name)
         return {
             "object_name": object_name.replace("_", " ").title(),
             "category": info.category,
@@ -67,7 +80,7 @@ def resolve_decision(object_name: str, confidence: float) -> dict:
             "action_note": "Auto-Sort Ready",
         }
     elif confidence >= MED_CONF_THRESHOLD:
-        info = OBJECT_TO_WASTE.get(object_name, UNKNOWN_WASTE)
+        info = lookup_waste_info(object_name)
         return {
             "object_name": object_name.replace("_", " ").title(),
             "category": info.category,

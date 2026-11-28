@@ -1,14 +1,12 @@
 import asyncio
-from fastapi import Request
-from fastapi.responses import StreamingResponse
-
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
@@ -66,7 +64,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # Restrict to your React dashboard URL in production
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -74,11 +72,20 @@ app.add_middleware(
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR.parent)), name="uploads")
 
 
+@app.get("/api/health", tags=["Health"])
+def health_check():
+    return {"status": "ok"}
+
+
 # ---------------- AUTHENTICATION ----------------
 
 @app.post("/api/auth/token", response_model=TokenResponse, tags=["Authentication"])
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(AdminUser).filter(AdminUser.username == form_data.username).first()
+    user = (
+        db.query(AdminUser)
+        .filter(AdminUser.username == form_data.username, AdminUser.is_active == True)
+        .first()
+    )
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect username or password")
     return TokenResponse(access_token=create_access_token(subject=user.username))
@@ -110,7 +117,7 @@ async def create_detection(payload: DetectionCreate, db: Session = Depends(get_d
 
 
 @app.post("/api/detections/{event_id}/image", response_model=DetectionResponse, tags=["Detections"])
-def upload_review_image(event_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def upload_review_image(event_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
     event = db.get(WasteEvent, event_id)
     if not event:
         raise HTTPException(status_code=404, detail="Detection event not found")
@@ -128,6 +135,11 @@ def upload_review_image(event_id: int, file: UploadFile = File(...), db: Session
     event.is_uncertain = True
     db.commit()
     db.refresh(event)
+
+    await ws_manager.broadcast({
+        "type": "DETECTION_UPDATED",
+        "data": DetectionResponse.model_validate(event).model_dump(mode="json"),
+    })
     return event
 
 
@@ -156,7 +168,7 @@ def get_uncertain_items(unreviewed_only: bool = True, db: Session = Depends(get_
 
 
 @app.patch("/api/detections/{event_id}/review", response_model=DetectionResponse, tags=["Admin"])
-def review_uncertain_item(
+async def review_uncertain_item(
     event_id: int,
     payload: ReviewCorrection,
     db: Session = Depends(get_db),
@@ -169,6 +181,11 @@ def review_uncertain_item(
     event.reviewed = True
     db.commit()
     db.refresh(event)
+
+    await ws_manager.broadcast({
+        "type": "DETECTION_REVIEWED",
+        "data": DetectionResponse.model_validate(event).model_dump(mode="json"),
+    })
     return event
 
 
@@ -185,8 +202,14 @@ async def update_bin_sensor(bin_id: int, payload: BinSensorUpdate, db: Session =
     if not bin_obj:
         raise HTTPException(status_code=404, detail=f"Bin {bin_id} not found")
 
-    bin_obj.fill_level_pct = payload.fill_level_pct
-    bin_obj.is_full = payload.fill_level_pct >= BIN_FULL_THRESHOLD_PCT
+    new_fill = round(payload.fill_level_pct, 1)
+    new_is_full = new_fill >= BIN_FULL_THRESHOLD_PCT
+    changed = round(bin_obj.fill_level_pct, 1) != new_fill or bin_obj.is_full != new_is_full
+    if not changed:
+        return bin_obj
+
+    bin_obj.fill_level_pct = new_fill
+    bin_obj.is_full = new_is_full
     bin_obj.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(bin_obj)
@@ -212,6 +235,9 @@ async def reset_bin_capacity(
     bin_obj.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(bin_obj)
+
+    if bin_id not in control_state["emptied_bins"]:
+        control_state["emptied_bins"].append(bin_id)
 
     await ws_manager.broadcast({
         "type": "BIN_UPDATE",
@@ -288,38 +314,67 @@ async def websocket_live_updates(websocket: WebSocket):
     try:
         while True:
             await websocket.receive_text()  # Keep connection alive
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
         ws_manager.disconnect(websocket)
-        # ---------------- LIVE MJPEG STREAM & SYSTEM CONTROL ----------------
+
+
+# ---------------- LIVE MJPEG STREAM & SYSTEM CONTROL ----------------
 
 latest_jpeg_frame: bytes | None = None
+latest_frame_seq: int = 0
+latest_frame_at: datetime | None = None
+
 control_state = {
     "estop": False,
     "hardware_connected": False,
     "hardware_mode": "unknown",
     "manual_sort_bin": None,
+    "emptied_bins": [],
 }
 
 
 @app.post("/api/stream/frame", tags=["Stream"])
 async def push_frame(request: Request):
-    global latest_jpeg_frame
-    latest_jpeg_frame = await request.body()
+    global latest_jpeg_frame, latest_frame_seq, latest_frame_at
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty frame payload")
+    latest_jpeg_frame = data
+    latest_frame_seq += 1
+    latest_frame_at = datetime.now(timezone.utc)
     return {"ok": True}
 
 
+@app.get("/api/stream/status", tags=["Stream"])
+def get_stream_status():
+    is_recent = (
+        latest_frame_at is not None
+        and (datetime.now(timezone.utc) - latest_frame_at).total_seconds() < 5.0
+    )
+    return {
+        "streaming": latest_jpeg_frame is not None and is_recent,
+        "has_frame": latest_jpeg_frame is not None,
+        "frame_count": latest_frame_seq,
+        "last_frame_at": latest_frame_at.isoformat() if latest_frame_at else None,
+    }
+
+
 @app.get("/video_feed", tags=["Stream"])
-async def video_feed():
+async def video_feed(request: Request):
     async def frame_generator():
-        while True:
-            if latest_jpeg_frame is not None:
+        last_sent_seq = -1
+        while not await request.is_disconnected():
+            if latest_jpeg_frame is not None and latest_frame_seq != last_sent_seq:
+                last_sent_seq = latest_frame_seq
                 yield (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n\r\n" + latest_jpeg_frame + b"\r\n"
                 )
             await asyncio.sleep(0.05)  # ~20 FPS stream to browser
 
-    return fastapi.responses.StreamingResponse(
+    return StreamingResponse(
         frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
@@ -331,9 +386,15 @@ def get_control_state():
 
 
 @app.post("/api/control/heartbeat", tags=["Control"])
-def update_hardware_heartbeat(connected: bool, mode: str = "simulated"):
+async def update_hardware_heartbeat(connected: bool, mode: str = "simulated"):
+    changed = (
+        control_state["hardware_connected"] != connected
+        or control_state["hardware_mode"] != mode
+    )
     control_state["hardware_connected"] = connected
     control_state["hardware_mode"] = mode
+    if changed:
+        await ws_manager.broadcast({"type": "CONTROL_UPDATE", "data": control_state})
     return control_state
 
 
@@ -351,15 +412,23 @@ async def resume_system(_: AdminUser = Depends(get_current_admin)):
     return control_state
 
 
+@app.post("/api/control/manual-sort/clear", tags=["Control"])
+def clear_manual_sort():
+    control_state["manual_sort_bin"] = None
+    return {"ok": True}
+
+
 @app.post("/api/control/manual-sort/{bin_id}", tags=["Control"])
 def request_manual_sort(bin_id: int, _: AdminUser = Depends(get_current_admin)):
+    if control_state["estop"]:
+        raise HTTPException(status_code=409, detail="Cannot trigger manual sort while Emergency Stop is active")
     if not 1 <= bin_id <= 9:
         raise HTTPException(status_code=400, detail="bin_id must be 1-9")
     control_state["manual_sort_bin"] = bin_id
     return {"queued_bin_id": bin_id}
 
 
-@app.post("/api/control/manual-sort/clear", tags=["Control"])
-def clear_manual_sort():
-    control_state["manual_sort_bin"] = None
+@app.post("/api/control/emptied-bins/clear", tags=["Control"])
+def clear_emptied_bins():
+    control_state["emptied_bins"] = []
     return {"ok": True}

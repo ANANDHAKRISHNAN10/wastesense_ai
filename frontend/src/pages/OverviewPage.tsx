@@ -22,10 +22,12 @@ export default function OverviewPage({ summary, dailyReport, weeklyReport, recen
     { name: "Weekly", Succeeded: weeklyReport?.succeeded ?? 0, Failed: weeklyReport?.failed ?? 0 },
   ];
 
+  const successfulSorts = Math.max(0, summary.total_waste_processed - summary.sorting_failures);
+
   const kpis = [
     { label: "Total Waste Processed", value: summary.total_waste_processed, icon: PackageCheck, accent: "text-emerald-600" },
-    { label: "Total Objects Identified", value: summary.total_waste_processed, icon: Layers, accent: "text-slate-700" },
-    { label: "Successful Segregation", value: `${summary.sorting_success_rate_pct}%`, icon: CheckCircle2, accent: "text-emerald-600" },
+    { label: "Successful Sorts", value: successfulSorts, icon: Layers, accent: "text-slate-700" },
+    { label: "Segregation Rate", value: `${summary.sorting_success_rate_pct}%`, icon: CheckCircle2, accent: "text-emerald-600" },
     { label: "Sorting Failures", value: summary.sorting_failures, icon: AlertTriangle, accent: "text-amber-600" },
   ];
 

@@ -27,37 +27,70 @@ logging.basicConfig(
 logger = logging.getLogger("WasteSense.Central")
 
 
+def _resolve_repo_path(raw_path: str) -> Path:
+    path = Path(raw_path)
+    if path.exists() or path.is_absolute():
+        return path
+    candidate = ROOT / path
+    return candidate if candidate.exists() else path
+
+
 class CentralController:
-    def __init__(self, weights: str, api_url: str, source: str, cam_index: int, com_port: str, simulate: bool):
+    def __init__(
+        self,
+        weights: str,
+        api_url: str,
+        source: str,
+        cam_index: int,
+        com_port: str,
+        simulate: bool,
+        headless: bool = False,
+    ):
+        resolved_weights = _resolve_repo_path(weights)
+        if not resolved_weights.exists():
+            raise FileNotFoundError(
+                f"Model weights not found at '{weights}' (resolved: '{resolved_weights}')."
+            )
+
         self.api_url = api_url.rstrip("/")
-        self.model = YOLO(weights)
+        self.model = YOLO(str(resolved_weights))
         self.stream = CameraStream(source_type=source, camera_index=cam_index)
-        self.zone_mgr = ScanningZoneManager()
+        self.zone_mgr = ScanningZoneManager(uncertain_dir=str(ROOT / "data" / "uncertain_samples"))
         self.hw = HardwareController(port=com_port, simulate=simulate)
+        self.headless = headless
         self.running = False
-        self._session = requests.Session()
+        self._thread_local = threading.local()
+        self._last_sent_fills: dict[int, float] = {}
+
+    def _get_session(self) -> requests.Session:
+        session = getattr(self._thread_local, "session", None)
+        if session is None:
+            session = requests.Session()
+            self._thread_local.session = session
+        return session
 
     def _post_json(self, path: str, payload: dict, timeout: float = 2.0):
         try:
-            return self._session.post(f"{self.api_url}{path}", json=payload, timeout=timeout)
+            return self._get_session().post(f"{self.api_url}{path}", json=payload, timeout=timeout)
         except Exception as exc:
             logger.warning("Backend POST %s failed: %s", path, exc)
             return None
 
     def _background_monitor(self):
         """Monitors hardware heartbeat, bin fill sensors, E-Stop, and manual overrides."""
+        session = self._get_session()
         while self.running:
             try:
                 hw_ok = self.hw.ping()
                 mode = "simulated" if self.hw.simulate else self.hw.port
-                self._session.post(
+                session.post(
                     f"{self.api_url}/api/control/heartbeat",
                     params={"connected": hw_ok, "mode": mode},
                     timeout=1.5,
                 )
 
-                # Poll dashboard control state (E-Stop & Manual Override)
-                resp = self._session.get(f"{self.api_url}/api/control/state", timeout=1.5)
+                # Poll dashboard control state (E-Stop, Emptied Bins & Manual Override)
+                resp = session.get(f"{self.api_url}/api/control/state", timeout=1.5)
                 if resp.ok:
                     state = resp.json()
                     if state.get("estop") and not self.hw.estop_active:
@@ -65,15 +98,28 @@ class CentralController:
                     elif not state.get("estop") and self.hw.estop_active:
                         self.hw.resume()
 
+                    emptied_bins = state.get("emptied_bins") or []
+                    if emptied_bins:
+                        for bin_id in emptied_bins:
+                            self.hw.reset_bin_fill(int(bin_id))
+                            self._last_sent_fills[int(bin_id)] = 0.0
+                        session.post(f"{self.api_url}/api/control/emptied-bins/clear", timeout=1.5)
+
                     manual_bin = state.get("manual_sort_bin")
                     if manual_bin is not None:
                         logger.info("Executing MANUAL OVERRIDE -> Bin %d", manual_bin)
                         self.hw.sort_item(int(manual_bin), travel_delay_ms=0)
-                        self._session.post(f"{self.api_url}/api/control/manual-sort/clear", timeout=1.5)
+                        clear_resp = session.post(f"{self.api_url}/api/control/manual-sort/clear", timeout=1.5)
+                        if not clear_resp.ok:
+                            logger.warning("Failed to clear manual sort state: %s", clear_resp.status_code)
 
-                # Poll ultrasonic bin fill sensors
+                # Poll ultrasonic bin fill sensors (only push changed values)
                 for bin_id, fill_pct in self.hw.read_bin_sensors().items():
-                    self._post_json(f"/api/bins/{bin_id}/sensor", {"fill_level_pct": round(fill_pct, 1)})
+                    rounded = round(fill_pct, 1)
+                    if self._last_sent_fills.get(bin_id) != rounded:
+                        res = self._post_json(f"/api/bins/{bin_id}/sensor", {"fill_level_pct": rounded})
+                        if res is not None and res.ok:
+                            self._last_sent_fills[bin_id] = rounded
             except Exception as exc:
                 logger.debug("Monitor loop warning: %s", exc)
             time.sleep(3.0)
@@ -84,7 +130,6 @@ class CentralController:
         bin_id = event["bin_id"]
 
         if not allow_auto:
-            # Unknown or medium-confidence item: block auto-sort & route safely
             sorting_success = False
             failure_reason = f"Auto-sort blocked ({event['status']})"
             logger.warning("Blocked auto-sort for %s (conf=%.2f)", event["object_name"], event["confidence"])
@@ -107,7 +152,7 @@ class CentralController:
             img_path = Path(event["uncertain_saved_to"])
             if event_id and img_path.exists():
                 with img_path.open("rb") as f:
-                    self._session.post(
+                    self._get_session().post(
                         f"{self.api_url}/api/detections/{event_id}/image",
                         files={"file": (img_path.name, f, "image/jpeg")},
                         timeout=3.0,
@@ -117,14 +162,17 @@ class CentralController:
         self.hw.connect()
         self.stream.start()
         self.running = True
-        threading.Thread(target=self._background_monitor, daemon=True).start()
+        monitor_thread = threading.Thread(target=self._background_monitor, daemon=True)
+        monitor_thread.start()
         logger.info("AI WasteSense Central Controller running. Press 'q' in window or Ctrl+C to stop.")
 
+        session = self._get_session()
         last_push = 0.0
         try:
             while self.running:
                 ok, frame = self.stream.read()
                 if not ok or frame is None:
+                    time.sleep(0.01)
                     continue
 
                 processed = enhance_frame_for_lighting(frame)
@@ -162,29 +210,41 @@ class CentralController:
                         label = f"#{tid} {decision['object_name']} ({conf*100:.0f}%)"
                         cv2.putText(annotated, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, decision["color_bgr"], 2)
 
-                # Single-item deduplicated events
                 for ev in self.zone_mgr.update(processed, detections):
                     threading.Thread(target=self._handle_classification_event, args=(ev,), daemon=True).start()
 
-                # Push annotated JPEG to FastAPI /video_feed (~15 FPS)
                 now = time.time()
                 if now - last_push >= 0.066:
                     ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
                     if ok_enc:
                         try:
-                            self._session.post(f"{self.api_url}/api/stream/frame", data=buf.tobytes(), timeout=0.4)
+                            session.post(f"{self.api_url}/api/stream/frame", data=buf.tobytes(), timeout=0.4)
                         except Exception:
                             pass
                     last_push = now
 
-                cv2.imshow("AI WasteSense - Central Controller", annotated)
-                if cv2.waitKey(1) & 0xFF == ord("q"):
-                    break
+                if not self.headless:
+                    cv2.imshow("AI WasteSense - Central Controller", annotated)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
+                else:
+                    time.sleep(0.01)
+        except KeyboardInterrupt:
+            logger.info("Interrupted by user. Shutting down...")
         finally:
             self.running = False
+            try:
+                session.post(
+                    f"{self.api_url}/api/control/heartbeat",
+                    params={"connected": False, "mode": "offline"},
+                    timeout=1.0,
+                )
+            except Exception:
+                pass
             self.stream.stop()
             self.hw.disconnect()
-            cv2.destroyAllWindows()
+            if not self.headless:
+                cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
@@ -195,6 +255,9 @@ if __name__ == "__main__":
     parser.add_argument("--cam-index", type=int, default=0)
     parser.add_argument("--port", default="COM3")
     parser.add_argument("--simulate", action="store_true", help="Run without physical Arduino")
+    parser.add_argument("--headless", action="store_true", help="Disable OpenCV preview window")
     args = parser.parse_args()
 
-    CentralController(args.weights, args.api_url, args.source, args.cam_index, args.port, args.simulate).run()
+    CentralController(
+        args.weights, args.api_url, args.source, args.cam_index, args.port, args.simulate, args.headless
+    ).run()

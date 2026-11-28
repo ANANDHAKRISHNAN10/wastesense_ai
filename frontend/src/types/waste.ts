@@ -53,3 +53,17 @@ export interface SegregationReport {
   failed: number;
   category_breakdown: Record<string, number>;
 }
+
+export interface ControlState {
+  estop: boolean;
+  hardware_connected: boolean;
+  hardware_mode: string;
+  manual_sort_bin: number | null;
+}
+
+export interface StreamStatus {
+  streaming: boolean;
+  has_frame: boolean;
+  frame_count: number;
+  last_frame_at: string | null;
+}

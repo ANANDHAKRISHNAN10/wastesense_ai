@@ -1,6 +1,13 @@
 import { useState } from "react";
+import type { ControlState, StreamStatus } from "../types/waste";
 
-export default function SettingsPage({ wsConnected }: { wsConnected: boolean }) {
+interface Props {
+  wsConnected: boolean;
+  controlState: ControlState | null;
+  streamStatus: StreamStatus | null;
+}
+
+export default function SettingsPage({ wsConnected, controlState, streamStatus }: Props) {
   const [highThresh, setHighThresh] = useState(75);
   const [medThresh, setMedThresh] = useState(45);
   const [cameraSource, setCameraSource] = useState("USB Webcam (Index 0)");
@@ -21,6 +28,9 @@ export default function SettingsPage({ wsConnected }: { wsConnected: boolean }) 
           </label>
           <input type="range" min={20} max={70} value={medThresh} onChange={(e) => setMedThresh(+e.target.value)} className="w-full accent-amber-500" />
         </div>
+        <p className="text-[11px] text-slate-400">
+          Runtime gating defaults (75% / 45%) are configured in <code className="font-mono">config/waste_taxonomy.py</code>.
+        </p>
       </div>
 
       <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
@@ -32,9 +42,31 @@ export default function SettingsPage({ wsConnected }: { wsConnected: boolean }) 
             <option>Raspberry Pi Camera Module 3</option>
           </select>
         </div>
-        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
-          <div className="flex justify-between"><span>Backend WebSocket:</span><strong className={wsConnected ? "text-emerald-600" : "text-red-600"}>{wsConnected ? "Connected" : "Disconnected"}</strong></div>
-          <div className="flex justify-between"><span>Microcontroller Link:</span><strong className="text-slate-700">USB Serial (115200 baud)</strong></div>
+        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+          <div className="flex justify-between">
+            <span>Backend WebSocket:</span>
+            <strong className={wsConnected ? "text-emerald-600" : "text-red-600"}>
+              {wsConnected ? "Connected" : "Disconnected"}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Microcontroller Link:</span>
+            <strong className={controlState?.hardware_connected ? "text-emerald-600" : "text-slate-600"}>
+              {controlState?.hardware_connected ? `Connected (${controlState.hardware_mode})` : "Disconnected"}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Video Feed:</span>
+            <strong className={streamStatus?.streaming ? "text-emerald-600" : "text-slate-600"}>
+              {streamStatus?.streaming ? `Active (${streamStatus.frame_count} frames)` : "Standby"}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Emergency Stop:</span>
+            <strong className={controlState?.estop ? "text-red-600" : "text-emerald-600"}>
+              {controlState?.estop ? "ENGAGED" : "Clear"}
+            </strong>
+          </div>
         </div>
       </div>
     </div>

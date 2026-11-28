@@ -1,7 +1,28 @@
 import { useEffect, useState, useCallback } from "react";
-import { LayoutDashboard, Video, BarChart3, Trash2, Cpu, Settings, Leaf, LogIn, LogOut, RefreshCw } from "lucide-react";
-import { api, WS_URL } from "./services/api";
-import type { AnalyticsSummary, BinStatus, DetectionEvent, SegregationReport, WasteCategory } from "./types/waste";
+import {
+  LayoutDashboard,
+  Video,
+  BarChart3,
+  Trash2,
+  Cpu,
+  Settings,
+  Leaf,
+  LogIn,
+  LogOut,
+  RefreshCw,
+  OctagonAlert,
+  Play,
+} from "lucide-react";
+import { api, UnauthorizedError, WS_URL } from "./services/api";
+import type {
+  AnalyticsSummary,
+  BinStatus,
+  ControlState,
+  DetectionEvent,
+  SegregationReport,
+  StreamStatus,
+  WasteCategory,
+} from "./types/waste";
 import OverviewPage from "./pages/OverviewPage";
 import LiveDetectionPage from "./pages/LiveDetectionPage";
 import AnalyticsPage from "./pages/AnalyticsPage";
@@ -23,29 +44,36 @@ export default function App() {
   const [recent, setRecent] = useState<DetectionEvent[]>([]);
   const [uncertain, setUncertain] = useState<DetectionEvent[]>([]);
   const [bins, setBins] = useState<BinStatus[]>([]);
+  const [controlState, setControlState] = useState<ControlState | null>(null);
+  const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
 
   const [isAdmin, setIsAdmin] = useState(api.isAuthenticated());
   const [showLogin, setShowLogin] = useState(false);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
+  const [loginError, setLoginError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    setError(null);
     try {
-      const [s, d, w, r, u, b] = await Promise.all([
+      const [s, d, w, r, u, b, c, st] = await Promise.all([
         api.getSummary(),
         api.getReport("daily"),
         api.getReport("weekly"),
         api.getRecentDetections(30),
         api.getUncertainDetections(),
         api.getBins(),
+        api.getControlState(),
+        api.getStreamStatus(),
       ]);
+      setError(null);
       setSummary(s);
       setDailyReport(d);
       setWeeklyReport(w);
       setRecent(r);
       setUncertain(u);
       setBins(b);
+      setControlState(c);
+      setStreamStatus(st);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to connect to FastAPI backend.");
     } finally {
@@ -53,48 +81,115 @@ export default function App() {
     }
   }, []);
 
- useEffect(() => {
-    loadAll();
-    let ws: WebSocket | null = null;
+  useEffect(() => {
     let isMounted = true;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const timer = setTimeout(() => {
+    const initTimer = setTimeout(() => {
+      if (isMounted) void loadAll();
+    }, 0);
+
+    const connectWs = () => {
       if (!isMounted) return;
       ws = new WebSocket(WS_URL);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onmessage = () => loadAll();
-    }, 100);
+      ws.onopen = () => {
+        if (!isMounted) {
+          ws?.close();
+          return;
+        }
+        setWsConnected(true);
+      };
+      ws.onclose = () => {
+        if (!isMounted) return;
+        setWsConnected(false);
+        reconnectTimer = setTimeout(connectWs, 3000);
+      };
+      ws.onmessage = () => {
+        if (isMounted) void loadAll();
+      };
+    };
+
+    const wsTimer = setTimeout(connectWs, 100);
 
     return () => {
       isMounted = false;
-      clearTimeout(timer);
+      clearTimeout(initTimer);
+      clearTimeout(wsTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.close();
       }
     };
   }, [loadAll]);
 
+  useEffect(() => {
+    if (tab !== "live") return;
+    const poll = setInterval(() => {
+      void api.getStreamStatus().then(setStreamStatus).catch(() => {});
+    }, 3000);
+    return () => clearInterval(poll);
+  }, [tab]);
+
+  const handleActionError = (err: unknown) => {
+    if (err instanceof UnauthorizedError) {
+      setIsAdmin(false);
+      setShowLogin(true);
+      setLoginError(err.message);
+      return;
+    }
+    setError(err instanceof Error ? err.message : "Action failed.");
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoginError(null);
     try {
       await api.login(username, password);
       setIsAdmin(true);
       setShowLogin(false);
       setPassword("");
     } catch {
-      alert("Invalid credentials");
+      setLoginError("Invalid username or password.");
     }
   };
 
   const handleEmptyBin = async (binId: number) => {
-    await api.emptyBin(binId);
-    await loadAll();
+    try {
+      await api.emptyBin(binId);
+      await loadAll();
+    } catch (err) {
+      handleActionError(err);
+    }
   };
 
   const handleReview = async (id: number, cat: WasteCategory) => {
-    await api.reviewDetection(id, cat);
-    await loadAll();
+    try {
+      await api.reviewDetection(id, cat);
+      await loadAll();
+    } catch (err) {
+      handleActionError(err);
+    }
+  };
+
+  const handleToggleEstop = async () => {
+    try {
+      const updated = controlState?.estop
+        ? await api.resumeSystem()
+        : await api.triggerEstop();
+      setControlState(updated);
+    } catch (err) {
+      handleActionError(err);
+    }
+  };
+
+  const handleManualSort = async (binId: number) => {
+    try {
+      await api.manualSort(binId);
+      await loadAll();
+    } catch (err) {
+      handleActionError(err);
+    }
   };
 
   const navItems: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
@@ -132,13 +227,38 @@ export default function App() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className={`w-2.5 h-2.5 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-red-500"}`} />
-            <span className="text-xs font-medium text-slate-600">{wsConnected ? "Live WebSocket Connected" : "Offline"}</span>
+        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2">
+              <span className={`w-2.5 h-2.5 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-red-500"}`} />
+              <span className="text-xs font-medium text-slate-600">
+                {wsConnected ? "Live WebSocket Connected" : "WebSocket Offline"}
+              </span>
+            </div>
+            {controlState && (
+              <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                controlState.hardware_connected
+                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                  : "bg-slate-100 text-slate-500"
+              }`}>
+                HW: {controlState.hardware_connected ? controlState.hardware_mode : "standby"}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={loadAll} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg" title="Refresh">
+            {isAdmin && controlState && (
+              <button
+                onClick={handleToggleEstop}
+                className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-medium ${
+                  controlState.estop
+                    ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                    : "bg-red-600 hover:bg-red-700 text-white"
+                }`}
+              >
+                {controlState.estop ? <><Play className="w-3.5 h-3.5" /> Resume System</> : <><OctagonAlert className="w-3.5 h-3.5" /> E-Stop</>}
+              </button>
+            )}
+            <button onClick={() => void loadAll()} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg" title="Refresh">
               <RefreshCw className="w-4 h-4" />
             </button>
             {isAdmin ? (
@@ -146,17 +266,41 @@ export default function App() {
                 <LogOut className="w-3.5 h-3.5" /> Logout Admin
               </button>
             ) : (
-              <button onClick={() => setShowLogin(true)} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium">
+              <button onClick={() => { setLoginError(null); setShowLogin(true); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium">
                 <LogIn className="w-3.5 h-3.5" /> Admin Login
               </button>
             )}
           </div>
         </header>
 
+        <nav className="md:hidden bg-slate-900 text-slate-300 px-3 py-2 flex gap-1 overflow-x-auto">
+          {navItems.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setTab(id)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+                tab === id ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" /> {label}
+            </button>
+          ))}
+        </nav>
+
         <main className="p-6 flex-1 overflow-y-auto">
+          {controlState?.estop && (
+            <div className="mb-4 p-3.5 rounded-xl bg-red-600 text-white text-sm font-medium flex items-center justify-between">
+              <span>EMERGENCY STOP ACTIVE — Automated conveyor sorting is halted.</span>
+              {isAdmin && (
+                <button onClick={handleToggleEstop} className="px-3 py-1 rounded bg-white text-red-700 text-xs font-semibold hover:bg-red-50">
+                  Resume Conveyor
+                </button>
+              )}
+            </div>
+          )}
           {error && (
             <div className="mb-4 p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
-              <strong>Backend Connection Error:</strong> {error} — Ensure FastAPI is running on <code className="font-mono">http://127.0.0.1:8000</code>.
+              <strong>Backend Error:</strong> {error} — Ensure FastAPI is running on <code className="font-mono">http://127.0.0.1:8000</code>.
             </div>
           )}
           {loading ? (
@@ -164,11 +308,22 @@ export default function App() {
           ) : (
             <>
               {tab === "overview" && <OverviewPage summary={summary} dailyReport={dailyReport} weeklyReport={weeklyReport} recent={recent} />}
-              {tab === "live" && <LiveDetectionPage latest={recent[0] || null} recent={recent} />}
+              {tab === "live" && (
+                <LiveDetectionPage
+                  latest={recent[0] || null}
+                  recent={recent}
+                  streamStatus={streamStatus}
+                  controlState={controlState}
+                  bins={bins}
+                  isAdmin={isAdmin}
+                  onToggleEstop={handleToggleEstop}
+                  onManualSort={handleManualSort}
+                />
+              )}
               {tab === "analytics" && <AnalyticsPage summary={summary} dailyReport={dailyReport} weeklyReport={weeklyReport} />}
               {tab === "bins" && <BinMonitoringPage bins={bins} isAdmin={isAdmin} onEmptyBin={handleEmptyBin} />}
               {tab === "model" && <ModelInfoPage summary={summary} uncertain={uncertain} isAdmin={isAdmin} onReview={handleReview} />}
-              {tab === "settings" && <SettingsPage wsConnected={wsConnected} />}
+              {tab === "settings" && <SettingsPage wsConnected={wsConnected} controlState={controlState} streamStatus={streamStatus} />}
             </>
           )}
         </main>
@@ -178,6 +333,11 @@ export default function App() {
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
           <form onSubmit={handleLogin} className="bg-white rounded-xl p-6 w-full max-w-sm space-y-4 shadow-xl">
             <h3 className="font-bold text-slate-900">Admin Authentication</h3>
+            {loginError && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                {loginError}
+              </div>
+            )}
             <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" required />
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" required />
             <div className="flex justify-end gap-2">

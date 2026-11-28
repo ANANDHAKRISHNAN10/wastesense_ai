@@ -2,6 +2,9 @@ from pathlib import Path
 import cv2
 import albumentations as A
 
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
 def build_augmenter() -> A.Compose:
     return A.Compose(
         [
@@ -14,21 +17,39 @@ def build_augmenter() -> A.Compose:
         bbox_params=A.BboxParams(format="yolo", label_fields=["class_labels"], min_visibility=0.3),
     )
 
-def augment_training_split(processed_dir: str = "data/processed", copies_per_image: int = 2):
-    img_dir = Path(processed_dir) / "images" / "train"
-    lbl_dir = Path(processed_dir) / "labels" / "train"
-    transform = build_augmenter()
 
-    original_images = [p for p in img_dir.iterdir() if "_aug" not in p.stem]
+def _resolve_train_dirs(processed_dir: str) -> tuple[Path, Path]:
+    base = Path(processed_dir)
+    if (base / "train" / "images").exists():
+        return base / "train" / "images", base / "train" / "labels"
+    return base / "images" / "train", base / "labels" / "train"
+
+
+def augment_training_split(processed_dir: str = "data/processed", copies_per_image: int = 2):
+    img_dir, lbl_dir = _resolve_train_dirs(processed_dir)
+    if not img_dir.exists() or not lbl_dir.exists():
+        raise FileNotFoundError(f"Training split not found under '{processed_dir}'")
+
+    transform = build_augmenter()
+    original_images = [
+        p for p in img_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTS and "_aug" not in p.stem
+    ]
+
     for img_path in original_images:
         lbl_path = lbl_dir / f"{img_path.stem}.txt"
         if not lbl_path.exists():
             continue
 
         image = cv2.imread(str(img_path))
+        if image is None:
+            continue
+
         bboxes, class_labels = [], []
-        for line in lbl_path.read_text().strip().splitlines():
+        for line in lbl_path.read_text(encoding="utf-8").strip().splitlines():
             parts = line.split()
+            if len(parts) < 5:
+                continue
             class_labels.append(int(parts[0]))
             bboxes.append([float(x) for x in parts[1:5]])
 
@@ -46,9 +67,10 @@ def augment_training_split(processed_dir: str = "data/processed", copies_per_ima
                 f"{cls} {b[0]:.6f} {b[1]:.6f} {b[2]:.6f} {b[3]:.6f}"
                 for cls, b in zip(augmented["class_labels"], augmented["bboxes"])
             ]
-            (lbl_dir / f"{out_stem}.txt").write_text("\n".join(lines))
+            (lbl_dir / f"{out_stem}.txt").write_text("\n".join(lines), encoding="utf-8")
 
     print("Offline training augmentation complete.")
+
 
 if __name__ == "__main__":
     augment_training_split()

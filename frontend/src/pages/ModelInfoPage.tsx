@@ -20,7 +20,7 @@ export default function ModelInfoPage({ summary, uncertain, isAdmin, onReview }:
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200">
           <p className="text-xs text-slate-500 uppercase">Active Model</p>
-          <p className="text-lg font-bold text-slate-900 mt-1">YOLO26n (ONNX)</p>
+          <p className="text-lg font-bold text-slate-900 mt-1">YOLO26n (21 Classes)</p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200">
           <p className="text-xs text-slate-500 uppercase">Avg Confidence</p>

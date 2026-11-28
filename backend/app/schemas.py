@@ -1,11 +1,21 @@
-from datetime import datetime
-from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 WasteCategory = Literal[
     "Biodegradable", "Paper", "Plastic", "Metal", "Glass",
     "E-waste", "Hazardous", "Sanitary", "Other/Unknown"
 ]
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Ensure SQLite naive datetimes are tagged as UTC before JSON serialization."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_ensure_utc)]
 
 
 class DetectionCreate(BaseModel):
@@ -32,7 +42,7 @@ class DetectionResponse(BaseModel):
     image_path: str | None
     reviewed: bool
     corrected_category: str | None
-    timestamp: datetime
+    timestamp: UtcDatetime
 
 
 class BinSensorUpdate(BaseModel):
@@ -47,7 +57,7 @@ class BinStatusResponse(BaseModel):
     fill_level_pct: float
     is_full: bool
     item_count: int
-    updated_at: datetime
+    updated_at: UtcDatetime
 
 
 class ReviewCorrection(BaseModel):

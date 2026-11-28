@@ -1,28 +1,28 @@
-path: ./data/processed
-train: images/train
-val: images/val
-test: images/test
+path: ../data/processed
+train: train/images
+val: valid/images
+test: test/images
 
+nc: 21
 names:
-  0: banana_peel
-  1: vegetable_waste
-  2: food_scraps
-  3: newspaper
-  4: cardboard_box
-  5: paper_cup
-  6: plastic_water_bottle
-  7: plastic_bag
-  8: plastic_container
-  9: aluminium_can
-  10: tin_can
-  11: glass_bottle
-  12: glass_jar
-  13: electronic_circuit_board
-  14: usb_cable
-  15: mobile_charger
-  16: battery
-  17: medicine_blister_pack
-  18: aerosol_can
-  19: face_mask
-  20: used_tissue
-  21: diaper
+  0: Match_Box
+  1: aluminium_foil
+  2: cigarette_packet
+  3: cloth
+  4: cotton
+  5: glass
+  6: glass_bottle
+  7: medicine_wrapper
+  8: metal
+  9: newspaper
+  10: nylon
+  11: paper
+  12: paper_cardboard
+  13: paper_cup
+  14: plastic
+  15: plastic carry
+  16: plastic_bottle
+  17: plastic_container
+  18: plastic_sack
+  19: rubber
+  20: thermocol

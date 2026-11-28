@@ -1,12 +1,27 @@
+from pathlib import Path
 from ultralytics import YOLO
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_path(raw_path: str) -> str:
+    p = Path(raw_path)
+    if p.exists() or p.is_absolute():
+        return str(p)
+    candidate = ROOT / p
+    return str(candidate if candidate.exists() else p)
+
 
 def evaluate_model(
     weights_path: str = "models/wastesense_best.pt",
-    data_yaml: str = "config/dataset.yaml",
+    data_yaml: str = "data/processed/data.yaml",
     split: str = "test",
 ):
-    model = YOLO(weights_path)
-    metrics = model.val(data=data_yaml, split=split, imgsz=640, plots=True)
+    resolved_weights = _resolve_path(weights_path)
+    resolved_data = _resolve_path(data_yaml)
+
+    model = YOLO(resolved_weights)
+    metrics = model.val(data=resolved_data, split=split, imgsz=640, plots=True)
 
     precision = float(metrics.box.mp)
     recall = float(metrics.box.mr)
@@ -21,6 +36,7 @@ def evaluate_model(
     print(f"F1-Score  : {f1_score:.4f}")
     print(f"mAP@50    : {map50:.4f}")
     print(f"mAP@50-95 : {map50_95:.4f}")
+
 
 if __name__ == "__main__":
     evaluate_model()

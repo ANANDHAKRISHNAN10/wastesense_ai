@@ -69,17 +69,27 @@ export default function AnalyticsPage({ summary, dailyReport, weeklyReport }: Pr
 
         <div className="bg-white p-5 rounded-xl border border-slate-200">
           <h3 className="font-semibold text-slate-800 mb-4">Recyclable vs. Non-Recyclable</h3>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={recycleData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={80} label>
-                  <Cell fill="#10b981" />
-                  <Cell fill="#475569" />
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
+          {recyclable + nonRecyclable === 0 ? (
+            <p className="text-sm text-slate-400 py-16 text-center">No waste composition recorded yet.</p>
+          ) : (
+            <>
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={recycleData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={80} label>
+                      <Cell fill="#10b981" />
+                      <Cell fill="#475569" />
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="flex justify-around text-xs text-slate-600 pt-2 border-t border-slate-100">
+                <span>Recyclable: <strong className="text-emerald-600">{recyclable}</strong></span>
+                <span>Non-Recyclable: <strong>{nonRecyclable}</strong></span>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

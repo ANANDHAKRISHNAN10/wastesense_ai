@@ -74,14 +74,19 @@ def main():
     parser.add_argument("--conf", type=float, default=0.25, help="Minimum raw detection confidence")
     args = parser.parse_args()
 
-    if not Path(args.weights).exists():
+    weights_path = Path(args.weights)
+    if not weights_path.exists() and not weights_path.is_absolute():
+        weights_path = Path(__file__).resolve().parent.parent / weights_path
+    if not weights_path.exists():
         raise FileNotFoundError(
             f"Model weights not found at '{args.weights}'. Train the model first or pass --weights yolo26n.pt to test."
         )
 
-    model = YOLO(args.weights)
+    model = YOLO(str(weights_path))
     stream = CameraStream(source_type=args.source, camera_index=args.cam_index).start()
-    zone_mgr = ScanningZoneManager()
+    zone_mgr = ScanningZoneManager(
+        uncertain_dir=str(Path(__file__).resolve().parent.parent / "data" / "uncertain_samples")
+    )
 
     prev_time = time.time()
     fps = 0.0
