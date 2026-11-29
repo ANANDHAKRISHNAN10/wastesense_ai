@@ -8,8 +8,8 @@ interface Props {
 }
 
 export default function SettingsPage({ wsConnected, controlState, streamStatus }: Props) {
-  const [highThresh, setHighThresh] = useState(75);
-  const [medThresh, setMedThresh] = useState(45);
+  const [highThresh, setHighThresh] = useState(65);
+  const [medThresh, setMedThresh] = useState(42);
   const [cameraSource, setCameraSource] = useState("USB Webcam (Index 0)");
 
   return (
@@ -29,7 +29,7 @@ export default function SettingsPage({ wsConnected, controlState, streamStatus }
           <input type="range" min={20} max={70} value={medThresh} onChange={(e) => setMedThresh(+e.target.value)} className="w-full accent-amber-500" />
         </div>
         <p className="text-[11px] text-slate-400">
-          Runtime gating defaults (75% / 45%) are configured in <code className="font-mono">config/waste_taxonomy.py</code>.
+          Runtime gating defaults (65% / 42%) are configured in <code className="font-mono">config/waste_taxonomy.py</code>.
         </p>
       </div>
 

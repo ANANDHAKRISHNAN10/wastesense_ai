@@ -2,8 +2,8 @@ from dataclasses import dataclass
 from typing import Dict, Tuple
 
 # Confidence thresholds
-HIGH_CONF_THRESHOLD = 0.75   # Accept & trigger automatic sorting
-MED_CONF_THRESHOLD = 0.45    # Request another image / additional inspection
+HIGH_CONF_THRESHOLD = 0.65   # Accept & trigger automatic sorting
+MED_CONF_THRESHOLD = 0.42    # Request another image / additional inspection
 # Below MED_CONF_THRESHOLD   -> Classify as Other/Unknown & block auto-sort
 
 @dataclass(frozen=True)
@@ -40,6 +40,18 @@ OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
     # Glass
     "glass": WasteInfo("Glass", 5, "Bin 5 - Teal (Glass)", (180, 180, 0)),
     "glass_bottle": WasteInfo("Glass", 5, "Bin 5 - Teal (Glass)", (180, 180, 0)),
+
+    # Biodegradable
+    "banana": WasteInfo("Biodegradable", 1, "Bin 1 - Green (Biodegradable)", (60, 190, 60)),
+    "apple": WasteInfo("Biodegradable", 1, "Bin 1 - Green (Biodegradable)", (60, 190, 60)),
+    "orange": WasteInfo("Biodegradable", 1, "Bin 1 - Green (Biodegradable)", (60, 190, 60)),
+    "food_scraps": WasteInfo("Biodegradable", 1, "Bin 1 - Green (Biodegradable)", (60, 190, 60)),
+
+    # E-waste
+    "cell_phone": WasteInfo("E-waste", 6, "Bin 6 - Purple (E-waste)", (190, 80, 190)),
+    "keyboard": WasteInfo("E-waste", 6, "Bin 6 - Purple (E-waste)", (190, 80, 190)),
+    "mouse": WasteInfo("E-waste", 6, "Bin 6 - Purple (E-waste)", (190, 80, 190)),
+    "electronic_waste": WasteInfo("E-waste", 6, "Bin 6 - Purple (E-waste)", (190, 80, 190)),
 
     # Hazardous
     "medicine_wrapper": WasteInfo("Hazardous", 7, "Bin 7 - Red (Hazardous)", (0, 0, 220)),

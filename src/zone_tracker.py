@@ -1,10 +1,13 @@
 import json
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 import cv2
 import numpy as np
+
+from config.waste_taxonomy import resolve_decision
 
 PRIMARY_CATEGORIES = ("Biodegradable", "Plastic", "Paper", "Metal", "Glass")
 
@@ -19,21 +22,26 @@ class TrackState:
     best_raw_name: str = "unknown"
     best_decision: Dict = field(default_factory=dict)
     best_bbox: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    class_scores: Dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    class_best_conf: Dict[str, float] = field(default_factory=dict)
+    class_counts: Dict[str, int] = field(default_factory=lambda: defaultdict(int))
     last_seen_ts: float = field(default_factory=time.time)
 
 
 class ScanningZoneManager:
-    """Manages ROI entry/exit, single-item counting, and uncertain sample capture."""
+    """Manages ROI entry/exit, temporal class voting, single-item counting, and uncertain sample capture."""
 
     def __init__(
         self,
         zone_norm: Tuple[float, float, float, float] = (0.20, 0.15, 0.80, 0.85),
-        min_stable_frames: int = 5,
+        min_stable_frames: int = 8,
+        min_exit_frames: int = 4,
         track_ttl_sec: float = 2.0,
         uncertain_dir: str = "data/uncertain_samples",
     ):
         self.zone_norm = zone_norm  # (x1_frac, y1_frac, x2_frac, y2_frac)
         self.min_stable_frames = min_stable_frames
+        self.min_exit_frames = min_exit_frames
         self.track_ttl_sec = track_ttl_sec
         self.uncertain_dir = Path(uncertain_dir)
         self.uncertain_dir.mkdir(parents=True, exist_ok=True)
@@ -90,41 +98,55 @@ class ScanningZoneManager:
 
             if inside:
                 state.frames_in_zone += 1
-                if det["conf"] >= state.best_conf:
-                    state.best_conf = det["conf"]
-                    state.best_raw_name = det["raw_name"]
+                raw_name = det["raw_name"]
+                conf = float(det["conf"])
+                state.class_scores[raw_name] += conf
+                state.class_counts[raw_name] += 1
+                if conf >= state.class_best_conf.get(raw_name, 0.0):
+                    state.class_best_conf[raw_name] = conf
+
+                if conf >= state.best_conf:
+                    state.best_conf = conf
+                    state.best_raw_name = raw_name
                     state.best_decision = det["decision"]
                     state.best_bbox = det["bbox"]
 
-                # Trigger once when object has stabilized inside the scanning zone
                 if not state.event_emitted and state.frames_in_zone >= self.min_stable_frames:
                     event = self._finalize_event(state, frame, trigger="ZONE_STABLE")
                     new_events.append(event)
 
-            elif was_in_zone and not state.event_emitted and state.frames_in_zone > 0:
-                # Object exited zone quickly before reaching min_stable_frames
+            elif was_in_zone and not state.event_emitted and state.frames_in_zone >= self.min_exit_frames:
                 event = self._finalize_event(state, frame, trigger="ZONE_EXIT")
                 new_events.append(event)
 
-        # Clean up expired tracks that left the camera view
         expired = [
             tid for tid, st in self.tracks.items()
             if tid not in active_ids and (now - st.last_seen_ts) > self.track_ttl_sec
         ]
         for tid in expired:
             st = self.tracks.pop(tid)
-            if not st.event_emitted and st.frames_in_zone > 0:
+            if not st.event_emitted and st.frames_in_zone >= self.min_exit_frames:
                 event = self._finalize_event(st, frame, trigger="TRACK_EXIT")
                 new_events.append(event)
 
         return new_events
 
+    def _resolve_voted_decision(self, state: TrackState) -> Tuple[str, float, Dict]:
+        """Selects the winning class via confidence-weighted temporal voting."""
+        if not state.class_scores:
+            return state.best_raw_name, state.best_conf, state.best_decision
+
+        winning_raw = max(state.class_scores.items(), key=lambda kv: kv[1])[0]
+        peak_conf = state.class_best_conf.get(winning_raw, state.best_conf)
+        mean_conf = state.class_scores[winning_raw] / max(1, state.class_counts[winning_raw])
+        voted_conf = max(peak_conf, mean_conf)
+        return winning_raw, voted_conf, resolve_decision(winning_raw, voted_conf)
+
     def _finalize_event(self, state: TrackState, frame: np.ndarray, trigger: str) -> Dict:
         state.event_emitted = True
-        decision = state.best_decision
+        winning_raw, voted_conf, decision = self._resolve_voted_decision(state)
         category = decision.get("category", "Other/Unknown")
 
-        # Update counters
         self.counts["Total"] += 1
         if category in PRIMARY_CATEGORIES:
             self.counts[category] += 1
@@ -135,16 +157,15 @@ class ScanningZoneManager:
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
             "track_id": state.track_id,
             "object_name": decision.get("object_name", "Unknown Object"),
-            "raw_class": state.best_raw_name,
+            "raw_class": winning_raw,
             "category": category,
-            "confidence": round(state.best_conf, 4),
+            "confidence": round(voted_conf, 4),
             "bin_id": decision.get("bin_id", 9),
             "status": decision.get("status", "UNKNOWN"),
             "allow_auto_sort": decision.get("allow_auto_sort", False),
             "trigger": trigger,
         }
 
-        # Save uncertain (REINSPECT or UNKNOWN) predictions for dataset improvement
         if event["status"] in ("REINSPECT", "UNKNOWN"):
             saved_path = self._save_uncertain_sample(frame, state.best_bbox, event)
             event["uncertain_saved_to"] = str(saved_path)

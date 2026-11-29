@@ -10,6 +10,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 from config.waste_taxonomy import resolve_decision
 from src.camera_stream import CameraStream
 from src.preprocessing import enhance_frame_for_lighting
+from src.scene_guard import SceneGuard, is_false_scene_detection
 from src.zone_tracker import ScanningZoneManager
 
 
@@ -71,7 +72,7 @@ def main():
     parser.add_argument("--source", choices=["usb", "picam"], default="usb", help="Camera type")
     parser.add_argument("--cam-index", type=int, default=0, help="USB camera index")
     parser.add_argument("--imgsz", type=int, default=640, help="YOLO inference size")
-    parser.add_argument("--conf", type=float, default=0.25, help="Minimum raw detection confidence")
+    parser.add_argument("--conf", type=float, default=0.42, help="Minimum raw detection confidence")
     args = parser.parse_args()
 
     weights_path = Path(args.weights)
@@ -82,10 +83,12 @@ def main():
             f"Model weights not found at '{args.weights}'. Train the model first or pass --weights yolo26n.pt to test."
         )
 
+    root = Path(__file__).resolve().parent.parent
     model = YOLO(str(weights_path))
+    scene_guard = SceneGuard(root / "yolo26n.pt", enabled=True)
     stream = CameraStream(source_type=args.source, camera_index=args.cam_index).start()
     zone_mgr = ScanningZoneManager(
-        uncertain_dir=str(Path(__file__).resolve().parent.parent / "data" / "uncertain_samples")
+        uncertain_dir=str(root / "data" / "uncertain_samples")
     )
 
     prev_time = time.time()
@@ -109,6 +112,7 @@ def main():
                 imgsz=args.imgsz,
                 verbose=False,
             )
+            scene_boxes, fallback_items = scene_guard.analyze_frame(processed)
 
             annotated = processed.copy()
             zx1, zy1, zx2, zy2 = zone_mgr.get_zone_pixels(annotated.shape)
@@ -119,6 +123,7 @@ def main():
             )
 
             frame_detections = []
+            primary_boxes = []
             boxes = results[0].boxes
             if boxes is not None and boxes.id is not None:
                 xyxy_list = boxes.xyxy.cpu().numpy().astype(int)
@@ -128,8 +133,11 @@ def main():
 
                 for bbox, conf, cls_id, track_id in zip(xyxy_list, conf_list, cls_list, id_list):
                     raw_name = model.names[cls_id]
-                    decision = resolve_decision(raw_name, float(conf))
                     x1, y1, x2, y2 = map(int, bbox)
+                    if is_false_scene_detection((x1, y1, x2, y2), raw_name, float(conf), annotated.shape, scene_boxes):
+                        continue
+                    primary_boxes.append((x1, y1, x2, y2))
+                    decision = resolve_decision(raw_name, float(conf))
 
                     frame_detections.append({
                         "track_id": int(track_id),
@@ -146,6 +154,26 @@ def main():
                     (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
                     cv2.rectangle(annotated, (x1, max(0, y1 - th - 10)), (x1 + tw + 8, y1), color, -1)
                     cv2.putText(annotated, label, (x1 + 4, max(12, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+            for idx, (fb_name, fb_conf, fb_box) in enumerate(
+                scene_guard.filter_non_overlapping_fallbacks(fallback_items, primary_boxes)
+            ):
+                x1, y1, x2, y2 = fb_box
+                fb_tid = 90000 + idx
+                decision = resolve_decision(fb_name, fb_conf)
+                frame_detections.append({
+                    "track_id": fb_tid,
+                    "raw_name": fb_name,
+                    "conf": fb_conf,
+                    "bbox": fb_box,
+                    "decision": decision,
+                })
+                color = decision["color_bgr"]
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+                label = f"ID:{fb_tid} {decision['object_name']} | {decision['category']} ({fb_conf*100:.1f}%)"
+                (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                cv2.rectangle(annotated, (x1, max(0, y1 - th - 10)), (x1 + tw + 8, y1), color, -1)
+                cv2.putText(annotated, label, (x1 + 4, max(12, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
 
             # Process zone entry/exit and generate single-item events
             zone_mgr.update(processed, frame_detections)

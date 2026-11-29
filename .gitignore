@@ -14,3 +14,11 @@ logs/
 backend/uploads/review_images/*
 !backend/uploads/review_images/.gitkeep
 data/uncertain_samples/
+data/negatives/
+data/processed/train_balanced.txt
+data/processed/data_balanced.yaml
+datasets/
+runs/detect/val*
+runs/wastesense/
+yolo26s.pt
+

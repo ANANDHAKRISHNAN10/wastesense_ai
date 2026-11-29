@@ -15,6 +15,7 @@ from config.waste_taxonomy import resolve_decision
 from hardware.hardware_controller import HardwareController
 from src.camera_stream import CameraStream
 from src.preprocessing import enhance_frame_for_lighting
+from src.scene_guard import SceneGuard, is_false_scene_detection
 from src.zone_tracker import ScanningZoneManager
 
 LOG_DIR = ROOT / "logs"
@@ -45,6 +46,8 @@ class CentralController:
         com_port: str,
         simulate: bool,
         headless: bool = False,
+        conf: float = 0.42,
+        use_scene_guard: bool = True,
     ):
         resolved_weights = _resolve_repo_path(weights)
         if not resolved_weights.exists():
@@ -53,7 +56,14 @@ class CentralController:
             )
 
         self.api_url = api_url.rstrip("/")
+        self.conf = conf
         self.model = YOLO(str(resolved_weights))
+
+        coco_weights = _resolve_repo_path("yolo26n.pt")
+        self.scene_guard = SceneGuard(coco_weights, enabled=use_scene_guard)
+        if self.scene_guard.model is not None:
+            logger.info("COCO non-waste scene guard enabled (%s).", coco_weights.name)
+
         self.stream = CameraStream(source_type=source, camera_index=cam_index)
         self.zone_mgr = ScanningZoneManager(uncertain_dir=str(ROOT / "data" / "uncertain_samples"))
         self.hw = HardwareController(port=com_port, simulate=simulate)
@@ -108,7 +118,6 @@ class CentralController:
                     timeout=4.0,
                 )
 
-                # Poll dashboard control state (E-Stop, Emptied Bins & Manual Override)
                 resp = session.get(f"{self.api_url}/api/control/state", timeout=4.0)
                 if resp.ok:
                     state = resp.json()
@@ -132,7 +141,6 @@ class CentralController:
                         if not clear_resp.ok:
                             logger.warning("Failed to clear manual sort state: %s", clear_resp.status_code)
 
-                # Poll ultrasonic bin fill sensors (only push changed values)
                 for bin_id, fill_pct in self.hw.read_bin_sensors().items():
                     rounded = round(fill_pct, 1)
                     if self._last_sent_fills.get(bin_id) != rounded:
@@ -196,8 +204,9 @@ class CentralController:
 
                 processed = enhance_frame_for_lighting(frame)
                 results = self.model.track(
-                    source=processed, persist=True, tracker="bytetrack.yaml", conf=0.25, imgsz=640, verbose=False
+                    source=processed, persist=True, tracker="bytetrack.yaml", conf=self.conf, iou=0.50, imgsz=640, verbose=False
                 )
+                scene_boxes, fallback_items = self.scene_guard.analyze_frame(processed)
 
                 annotated = processed.copy()
                 zx1, zy1, zx2, zy2 = self.zone_mgr.get_zone_pixels(annotated.shape)
@@ -210,6 +219,7 @@ class CentralController:
                 )
 
                 detections = []
+                primary_boxes = []
                 boxes = results[0].boxes
                 if boxes is not None and boxes.id is not None:
                     for bbox, conf, cls_id, tid in zip(
@@ -218,9 +228,13 @@ class CentralController:
                         boxes.cls.cpu().numpy().astype(int),
                         boxes.id.cpu().numpy().astype(int),
                     ):
-                        raw_name = self.model.names[cls_id]
-                        decision = resolve_decision(raw_name, float(conf))
                         x1, y1, x2, y2 = map(int, bbox)
+                        raw_name = self.model.names[cls_id]
+                        if is_false_scene_detection((x1, y1, x2, y2), raw_name, float(conf), annotated.shape, scene_boxes):
+                            continue
+
+                        primary_boxes.append((x1, y1, x2, y2))
+                        decision = resolve_decision(raw_name, float(conf))
                         detections.append({
                             "track_id": int(tid), "raw_name": raw_name, "conf": float(conf),
                             "bbox": (x1, y1, x2, y2), "decision": decision,
@@ -228,6 +242,20 @@ class CentralController:
                         cv2.rectangle(annotated, (x1, y1), (x2, y2), decision["color_bgr"], 2)
                         label = f"#{tid} {decision['object_name']} ({conf*100:.0f}%)"
                         cv2.putText(annotated, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, decision["color_bgr"], 2)
+
+                for idx, (fb_name, fb_conf, fb_box) in enumerate(
+                    self.scene_guard.filter_non_overlapping_fallbacks(fallback_items, primary_boxes)
+                ):
+                    x1, y1, x2, y2 = fb_box
+                    fb_tid = 90000 + idx
+                    decision = resolve_decision(fb_name, fb_conf)
+                    detections.append({
+                        "track_id": fb_tid, "raw_name": fb_name, "conf": fb_conf,
+                        "bbox": fb_box, "decision": decision,
+                    })
+                    cv2.rectangle(annotated, (x1, y1), (x2, y2), decision["color_bgr"], 2)
+                    label = f"#{fb_tid} {decision['object_name']} ({fb_conf*100:.0f}%)"
+                    cv2.putText(annotated, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, decision["color_bgr"], 2)
 
                 for ev in self.zone_mgr.update(processed, detections):
                     threading.Thread(target=self._handle_classification_event, args=(ev,), daemon=True).start()
@@ -273,10 +301,20 @@ if __name__ == "__main__":
     parser.add_argument("--source", choices=["usb", "picam"], default="usb")
     parser.add_argument("--cam-index", type=int, default=0)
     parser.add_argument("--port", default="COM3")
+    parser.add_argument("--conf", type=float, default=0.42, help="Minimum raw detection confidence")
+    parser.add_argument("--no-scene-guard", action="store_true", help="Disable COCO person/furniture guard")
     parser.add_argument("--simulate", action="store_true", help="Run without physical Arduino")
     parser.add_argument("--headless", action="store_true", help="Disable OpenCV preview window")
     args = parser.parse_args()
 
     CentralController(
-        args.weights, args.api_url, args.source, args.cam_index, args.port, args.simulate, args.headless
+        args.weights,
+        args.api_url,
+        args.source,
+        args.cam_index,
+        args.port,
+        args.simulate,
+        args.headless,
+        args.conf,
+        not args.no_scene_guard,
     ).run()
