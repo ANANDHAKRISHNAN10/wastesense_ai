@@ -14,7 +14,7 @@ def _resolve_path(raw_path: str) -> str:
 
 def evaluate_model(
     weights_path: str = "models/wastesense_best.pt",
-    data_yaml: str = "data/processed/data.yaml",
+    data_yaml: str = "data/unified_v3/data.yaml",
     split: str = "test",
 ):
     resolved_weights = _resolve_path(weights_path)

@@ -21,12 +21,12 @@ def _resolve_repo_path(raw_path: str) -> Path:
 
 def train_model(
     base_weights: str = "yolo26s.pt",
-    data_yaml: str = "data/processed/data_balanced.yaml",
+    data_yaml: str = "data/unified_v3/data.yaml",
     epochs: int = 50,
     imgsz: int = 640,
     batch: int = 16,
     workers: int = 4,
-    run_name: str = "yolo26s_waste_balanced",
+    run_name: str = "yolo26s_unified_v3_webcam",
     lr0: float = 0.01,
     optimizer: str = "auto",
     cls_gain: float = 1.2,
@@ -86,10 +86,10 @@ def train_model(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train or fine-tune AI WasteSense YOLO model")
     parser.add_argument("--weights", default="yolo26s.pt")
-    parser.add_argument("--data", default="data/processed/data_balanced.yaml")
+    parser.add_argument("--data", default="data/unified_v3/data.yaml")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch", type=int, default=16)
-    parser.add_argument("--name", default="yolo26s_waste_balanced")
+    parser.add_argument("--name", default="yolo26s_unified_v3_webcam")
     parser.add_argument("--optimizer", default="auto")
     parser.add_argument("--lr0", type=float, default=0.01)
     parser.add_argument("--cls", type=float, default=1.2)

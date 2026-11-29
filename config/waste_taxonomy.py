@@ -13,19 +13,29 @@ class WasteInfo:
     bin_name: str
     color_bgr: Tuple[int, int, int]
 
-# Map specific YOLO class names -> (Category, Bin ID, Bin Name, BGR Color)
+# Map YOLO class names -> (Category, Bin ID, Bin Name, BGR Color)
 OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
-    # Paper
+    # Unified 9-Class Model Names (1-to-1 with Hardware Bins)
+    "biodegradable": WasteInfo("Biodegradable", 1, "Bin 1 - Green (Biodegradable)", (60, 190, 60)),
+    "paper_cardboard": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
+    "plastic": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
+    "metal": WasteInfo("Metal", 4, "Bin 4 - Grey (Metal)", (160, 160, 160)),
+    "glass": WasteInfo("Glass", 5, "Bin 5 - Teal (Glass)", (180, 180, 0)),
+    "e_waste": WasteInfo("E-waste", 6, "Bin 6 - Purple (E-waste)", (190, 80, 190)),
+    "hazardous": WasteInfo("Hazardous", 7, "Bin 7 - Red (Hazardous)", (0, 0, 220)),
+    "sanitary": WasteInfo("Sanitary", 8, "Bin 8 - Pink (Sanitary)", (180, 105, 255)),
+    "cloth": WasteInfo("Other/Unknown", 9, "Bin 9 - Black (Manual Check)", (60, 60, 60)),
+
+    # Legacy / Granular Aliases (Paper)
     "Match_Box": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
+    "cardboard": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
     "cigarette_packet": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
     "newspaper": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
     "paper": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
-    "paper_cardboard": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
     "paper_cup": WasteInfo("Paper", 2, "Bin 2 - Blue (Paper)", (200, 120, 0)),
 
     # Plastic
     "nylon": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
-    "plastic": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic carry": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic_carry": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
     "plastic_bottle": WasteInfo("Plastic", 3, "Bin 3 - Yellow (Plastic)", (0, 200, 255)),
@@ -35,10 +45,8 @@ OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
 
     # Metal
     "aluminium_foil": WasteInfo("Metal", 4, "Bin 4 - Grey (Metal)", (160, 160, 160)),
-    "metal": WasteInfo("Metal", 4, "Bin 4 - Grey (Metal)", (160, 160, 160)),
 
     # Glass
-    "glass": WasteInfo("Glass", 5, "Bin 5 - Teal (Glass)", (180, 180, 0)),
     "glass_bottle": WasteInfo("Glass", 5, "Bin 5 - Teal (Glass)", (180, 180, 0)),
 
     # Biodegradable
@@ -57,7 +65,6 @@ OBJECT_TO_WASTE: Dict[str, WasteInfo] = {
     "medicine_wrapper": WasteInfo("Hazardous", 7, "Bin 7 - Red (Hazardous)", (0, 0, 220)),
 
     # Other/Unknown (Textiles & Rubber)
-    "cloth": WasteInfo("Other/Unknown", 9, "Bin 9 - Black (Manual Check)", (60, 60, 60)),
     "cotton": WasteInfo("Other/Unknown", 9, "Bin 9 - Black (Manual Check)", (60, 60, 60)),
     "rubber": WasteInfo("Other/Unknown", 9, "Bin 9 - Black (Manual Check)", (60, 60, 60)),
 }

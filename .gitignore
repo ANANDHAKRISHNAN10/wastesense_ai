@@ -20,5 +20,12 @@ data/processed/data_balanced.yaml
 datasets/
 runs/detect/val*
 runs/wastesense/
+data/external/
+data/unified_v2/
+data/unified_v3/
 yolo26s.pt
+yolov8s-worldv2.pt
+yoloe-*.pt
+mobileclip_blt.ts
+
 

@@ -109,6 +109,7 @@ def main():
                 tracker="bytetrack.yaml",
                 conf=args.conf,
                 iou=0.50,
+                agnostic_nms=True,
                 imgsz=args.imgsz,
                 verbose=False,
             )

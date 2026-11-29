@@ -237,7 +237,14 @@ class CentralController:
 
                 processed = enhance_frame_for_lighting(frame)
                 results = self.model.track(
-                    source=processed, persist=True, tracker="bytetrack.yaml", conf=self.conf, iou=0.50, imgsz=640, verbose=False
+                    source=processed,
+                    persist=True,
+                    tracker="bytetrack.yaml",
+                    conf=self.conf,
+                    iou=0.50,
+                    agnostic_nms=True,
+                    imgsz=640,
+                    verbose=False,
                 )
                 scene_boxes, fallback_items = self.scene_guard.analyze_frame(processed)
 

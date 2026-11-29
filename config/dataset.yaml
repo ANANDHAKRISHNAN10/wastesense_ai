@@ -1,28 +1,16 @@
-path: ../data/processed
-train: train/images
-val: valid/images
-test: test/images
+path: ../data/unified_v3
+train: train.txt
+val: val.txt
+test: test.txt
 
-nc: 21
+nc: 9
 names:
-  0: Match_Box
-  1: aluminium_foil
-  2: cigarette_packet
-  3: cloth
-  4: cotton
-  5: glass
-  6: glass_bottle
-  7: medicine_wrapper
-  8: metal
-  9: newspaper
-  10: nylon
-  11: paper
-  12: paper_cardboard
-  13: paper_cup
-  14: plastic
-  15: plastic carry
-  16: plastic_bottle
-  17: plastic_container
-  18: plastic_sack
-  19: rubber
-  20: thermocol
+  0: biodegradable
+  1: paper_cardboard
+  2: plastic
+  3: metal
+  4: glass
+  5: e_waste
+  6: hazardous
+  7: sanitary
+  8: cloth
