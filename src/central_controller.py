@@ -69,6 +69,7 @@ class CentralController:
         self.hw = HardwareController(port=com_port, simulate=simulate)
         self.headless = headless
         self.running = False
+        self._stop_event = threading.Event()
         self._thread_local = threading.local()
         self._last_sent_fills: dict[int, float] = {}
         self._frame_lock = threading.Lock()
@@ -149,7 +150,8 @@ class CentralController:
                             self._last_sent_fills[bin_id] = rounded
             except Exception as exc:
                 logger.debug("Monitor loop warning: %s", exc)
-            time.sleep(3.0)
+            if self._stop_event.wait(timeout=3.0):
+                break
 
     def _handle_classification_event(self, event: dict):
         """Steps 7-11: Actuate hardware, confirm sorting, log to DB, upload uncertain image."""
@@ -178,24 +180,55 @@ class CentralController:
             event_id = resp.json().get("id")
             img_path = Path(event["uncertain_saved_to"])
             if event_id and img_path.exists():
-                with img_path.open("rb") as f:
-                    self._get_session().post(
-                        f"{self.api_url}/api/detections/{event_id}/image",
-                        files={"file": (img_path.name, f, "image/jpeg")},
-                        timeout=10.0,
-                    )
+                try:
+                    with img_path.open("rb") as f:
+                        self._get_session().post(
+                            f"{self.api_url}/api/detections/{event_id}/image",
+                            files={"file": (img_path.name, f, "image/jpeg")},
+                            timeout=10.0,
+                        )
+                except Exception as exc:
+                    logger.warning("Uncertain image upload failed: %s", exc)
+
+    def _shutdown(self, session: requests.Session):
+        """Releases local devices immediately and best-effort notifies the API."""
+        self.running = False
+        self._stop_event.set()
+        self._frame_event.set()
+
+        cleanup_steps = [self.stream.stop, self.hw.disconnect]
+        if not self.headless:
+            cleanup_steps.append(cv2.destroyAllWindows)
+        for step in cleanup_steps:
+            try:
+                step()
+            except (Exception, KeyboardInterrupt):
+                pass
+
+        try:
+            session.post(
+                f"{self.api_url}/api/control/heartbeat",
+                params={"connected": False, "mode": "offline"},
+                timeout=(1.0, 1.5),
+            )
+        except (Exception, KeyboardInterrupt):
+            pass
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
 
     def run(self):
-        self.hw.connect()
-        self.stream.start()
-        self.running = True
-        threading.Thread(target=self._background_monitor, daemon=True).start()
-        threading.Thread(target=self._frame_upload_loop, daemon=True).start()
-        logger.info("AI WasteSense Central Controller running. Press 'q' in window or Ctrl+C to stop.")
-
         session = self._get_session()
         last_push = 0.0
         try:
+            self.hw.connect()
+            self.stream.start()
+            self.running = True
+            threading.Thread(target=self._background_monitor, daemon=True).start()
+            threading.Thread(target=self._frame_upload_loop, daemon=True).start()
+            logger.info("AI WasteSense Central Controller running. Press 'q' in window or Ctrl+C to stop.")
             while self.running:
                 ok, frame = self.stream.read()
                 if not ok or frame is None:
@@ -271,27 +304,19 @@ class CentralController:
 
                 if not self.headless:
                     cv2.imshow("AI WasteSense - Central Controller", annotated)
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                    if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
+                        break
+                    try:
+                        if cv2.getWindowProperty("AI WasteSense - Central Controller", cv2.WND_PROP_VISIBLE) < 1:
+                            break
+                    except cv2.error:
                         break
                 else:
                     time.sleep(0.01)
         except KeyboardInterrupt:
             logger.info("Interrupted by user. Shutting down...")
         finally:
-            self.running = False
-            self._frame_event.set()
-            try:
-                session.post(
-                    f"{self.api_url}/api/control/heartbeat",
-                    params={"connected": False, "mode": "offline"},
-                    timeout=2.0,
-                )
-            except Exception:
-                pass
-            self.stream.stop()
-            self.hw.disconnect()
-            if not self.headless:
-                cv2.destroyAllWindows()
+            self._shutdown(session)
 
 
 if __name__ == "__main__":

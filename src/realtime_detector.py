@@ -188,16 +188,26 @@ def main():
 
             cv2.imshow("AI WasteSense - Real-Time Detection & Tracking", combined)
             key = cv2.waitKey(1) & 0xFF
-            if key == ord("q"):
+            if key in (ord("q"), 27):
                 break
             elif key == ord("r"):
                 for k in zone_mgr.counts:
                     zone_mgr.counts[k] = 0
                 zone_mgr.recent_events.clear()
+            try:
+                if cv2.getWindowProperty("AI WasteSense - Real-Time Detection & Tracking", cv2.WND_PROP_VISIBLE) < 1:
+                    break
+            except cv2.error:
+                break
 
+    except KeyboardInterrupt:
+        print("\n[INFO] Interrupted by user. Shutting down...")
     finally:
-        stream.stop()
-        cv2.destroyAllWindows()
+        for cleanup in (stream.stop, cv2.destroyAllWindows):
+            try:
+                cleanup()
+            except (Exception, KeyboardInterrupt):
+                pass
 
 
 if __name__ == "__main__":
