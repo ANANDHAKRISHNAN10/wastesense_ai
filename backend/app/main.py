@@ -126,6 +126,17 @@ app.add_middleware(
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR.parent)), name="uploads")
 
 
+@app.get("/", tags=["Health"])
+def root_info():
+    return {
+        "service": "AI WasteSense Backend API",
+        "status": "ok",
+        "docs": "/docs",
+        "health": "/api/health",
+        "dashboard": "https://wastesense-ai-web26.web.app",
+    }
+
+
 @app.get("/api/health", tags=["Health"])
 def health_check():
     return {"status": "ok"}
