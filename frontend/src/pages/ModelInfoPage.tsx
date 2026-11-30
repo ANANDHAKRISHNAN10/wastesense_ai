@@ -1,3 +1,4 @@
+import { Trash2 } from "lucide-react";
 import type { AnalyticsSummary, DetectionEvent, WasteCategory } from "../types/waste";
 import { API_BASE } from "../services/api";
 
@@ -11,9 +12,19 @@ interface Props {
   canOperate: boolean;
   isSignedIn: boolean;
   onReview: (id: number, cat: WasteCategory) => Promise<void>;
+  onDeleteDetection: (id: number) => Promise<void>;
+  onClearUncertain: () => Promise<void>;
 }
 
-export default function ModelInfoPage({ summary, uncertain, canOperate, isSignedIn, onReview }: Props) {
+export default function ModelInfoPage({
+  summary,
+  uncertain,
+  canOperate,
+  isSignedIn,
+  onReview,
+  onDeleteDetection,
+  onClearUncertain,
+}: Props) {
   const conf = summary?.confidence_statistics;
 
   return (
@@ -40,7 +51,18 @@ export default function ModelInfoPage({ summary, uncertain, canOperate, isSigned
       </div>
 
       <div className="bg-white p-5 rounded-xl border border-slate-200">
-        <h3 className="font-semibold text-slate-800 mb-3">Uncertain / Unknown Detections (Active Learning Queue)</h3>
+        <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+          <h3 className="font-semibold text-slate-800">Uncertain / Unknown Detections (Active Learning Queue)</h3>
+          {canOperate && uncertain.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void onClearUncertain()}
+              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-medium"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Clear All Images ({uncertain.length})
+            </button>
+          )}
+        </div>
         {uncertain.length === 0 ? (
           <p className="text-sm text-slate-400">No unreviewed uncertain detections.</p>
         ) : (
@@ -50,8 +72,22 @@ export default function ModelInfoPage({ summary, uncertain, canOperate, isSigned
                 {ev.image_path && (
                   <img src={`${API_BASE}${ev.image_path}`} alt={ev.object_name} className="w-full h-36 object-cover rounded bg-slate-100" />
                 )}
-                <div className="text-sm font-medium">{ev.object_name} ({(ev.confidence_score * 100).toFixed(1)}%)</div>
-                <div className="text-xs text-slate-500">Predicted: {ev.category}</div>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-medium">{ev.object_name} ({(ev.confidence_score * 100).toFixed(1)}%)</div>
+                    <div className="text-xs text-slate-500">Predicted: {ev.category}</div>
+                  </div>
+                  {canOperate && (
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteDetection(ev.id)}
+                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded"
+                      title="Remove item"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 {canOperate ? (
                   <select
                     defaultValue=""

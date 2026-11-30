@@ -193,6 +193,16 @@ export const api = {
       body: JSON.stringify({ corrected_category }),
     }),
 
+  clearUncertainDetections: () =>
+    request<{ deleted: number }>("/api/detections/uncertain?unreviewed_only=false", {
+      method: "DELETE",
+    }),
+
+  deleteDetection: (eventId: number) =>
+    request<{ deleted: number }>(`/api/detections/${eventId}`, {
+      method: "DELETE",
+    }),
+
   triggerEstop: () =>
     request<ControlState>("/api/control/estop", { method: "POST" }),
 

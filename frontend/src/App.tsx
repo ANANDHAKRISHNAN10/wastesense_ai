@@ -186,6 +186,24 @@ export default function App() {
     }
   };
 
+  const handleDeleteDetection = async (id: number) => {
+    try {
+      await api.deleteDetection(id);
+      await loadAll();
+    } catch (err) {
+      handleActionError(err);
+    }
+  };
+
+  const handleClearUncertain = async () => {
+    try {
+      await api.clearUncertainDetections();
+      await loadAll();
+    } catch (err) {
+      handleActionError(err);
+    }
+  };
+
   const handleToggleEstop = async () => {
     try {
       const updated = controlState?.estop
@@ -373,6 +391,8 @@ export default function App() {
                   canOperate={canOperate}
                   isSignedIn={Boolean(currentUser)}
                   onReview={handleReview}
+                  onDeleteDetection={handleDeleteDetection}
+                  onClearUncertain={handleClearUncertain}
                 />
               )}
               {tab === "users" && (

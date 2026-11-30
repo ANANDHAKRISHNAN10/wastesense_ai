@@ -353,6 +353,98 @@ async def review_uncertain_item(
     return event
 
 
+def _remove_event_image(image_path: str | None) -> None:
+    """Safely remove an uploaded review image residing inside UPLOAD_DIR."""
+    if not image_path:
+        return
+    filename = Path(image_path).name
+    if not filename or filename == ".gitkeep":
+        return
+    candidate = (UPLOAD_DIR / filename).resolve()
+    if candidate.parent == UPLOAD_DIR.resolve() and candidate.is_file():
+        candidate.unlink(missing_ok=True)
+
+
+def _sync_bin_item_counts(db: Session) -> None:
+    """Recompute each bin's item_count from remaining successful waste events."""
+    db.flush()
+    counts = dict(
+        db.query(WasteEvent.destination_bin_id, func.count(WasteEvent.id))
+        .filter(WasteEvent.sorting_success == True)
+        .group_by(WasteEvent.destination_bin_id)
+        .all()
+    )
+    now = datetime.now(timezone.utc)
+    for bin_obj in db.query(BinStatus).all():
+        bin_obj.item_count = int(counts.get(bin_obj.bin_id, 0))
+        bin_obj.updated_at = now
+
+
+@app.delete("/api/detections/uncertain", tags=["Admin"])
+async def clear_uncertain_items(
+    unreviewed_only: bool = False,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_operator),
+):
+    query = db.query(WasteEvent).filter(WasteEvent.is_uncertain == True)
+    if unreviewed_only:
+        query = query.filter(WasteEvent.reviewed == False)
+    events = query.all()
+    deleted_count = len(events)
+    for ev in events:
+        _remove_event_image(ev.image_path)
+        db.delete(ev)
+
+    if not unreviewed_only:
+        for file_path in UPLOAD_DIR.iterdir():
+            if file_path.is_file() and file_path.name != ".gitkeep":
+                file_path.unlink(missing_ok=True)
+
+    _sync_bin_item_counts(db)
+    db.commit()
+
+    await ws_manager.broadcast({"type": "DETECTIONS_CLEARED", "deleted": deleted_count})
+    return {"deleted": deleted_count}
+
+
+@app.delete("/api/detections", tags=["Admin"])
+async def clear_all_detections(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    events = db.query(WasteEvent).all()
+    deleted_count = len(events)
+    for ev in events:
+        _remove_event_image(ev.image_path)
+        db.delete(ev)
+    for file_path in UPLOAD_DIR.iterdir():
+        if file_path.is_file() and file_path.name != ".gitkeep":
+            file_path.unlink(missing_ok=True)
+    _sync_bin_item_counts(db)
+    db.commit()
+
+    await ws_manager.broadcast({"type": "DETECTIONS_CLEARED", "deleted": deleted_count})
+    return {"deleted": deleted_count}
+
+
+@app.delete("/api/detections/{event_id}", tags=["Admin"])
+async def delete_detection(
+    event_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_operator),
+):
+    event = db.get(WasteEvent, event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Detection event not found")
+    _remove_event_image(event.image_path)
+    db.delete(event)
+    _sync_bin_item_counts(db)
+    db.commit()
+
+    await ws_manager.broadcast({"type": "DETECTIONS_CLEARED", "deleted": 1})
+    return {"deleted": 1}
+
+
 # ---------------- BIN CAPACITY & SENSOR ALERTS ----------------
 
 @app.get("/api/bins", response_model=list[BinStatusResponse], tags=["Bins"])
