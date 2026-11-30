@@ -48,6 +48,7 @@ class CentralController:
         headless: bool = False,
         conf: float = 0.42,
         use_scene_guard: bool = True,
+        save_uncertain: bool = True,
     ):
         resolved_weights = _resolve_repo_path(weights)
         if not resolved_weights.exists():
@@ -65,7 +66,10 @@ class CentralController:
             logger.info("COCO non-waste scene guard enabled (%s).", coco_weights.name)
 
         self.stream = CameraStream(source_type=source, camera_index=cam_index)
-        self.zone_mgr = ScanningZoneManager(uncertain_dir=str(ROOT / "data" / "uncertain_samples"))
+        self.zone_mgr = ScanningZoneManager(
+            uncertain_dir=str(ROOT / "data" / "uncertain_samples"),
+            save_uncertain=save_uncertain,
+        )
         self.hw = HardwareController(port=com_port, simulate=simulate)
         self.headless = headless
         self.running = False
@@ -335,6 +339,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", default="COM3")
     parser.add_argument("--conf", type=float, default=0.42, help="Minimum raw detection confidence")
     parser.add_argument("--no-scene-guard", action="store_true", help="Disable COCO person/furniture guard")
+    parser.add_argument("--no-save-uncertain", action="store_true", help="Do not save or upload uncertain webcam images")
     parser.add_argument("--simulate", action="store_true", help="Run without physical Arduino")
     parser.add_argument("--headless", action="store_true", help="Disable OpenCV preview window")
     args = parser.parse_args()
@@ -349,4 +354,5 @@ if __name__ == "__main__":
         args.headless,
         args.conf,
         not args.no_scene_guard,
+        not args.no_save_uncertain,
     ).run()

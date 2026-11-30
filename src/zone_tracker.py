@@ -38,13 +38,16 @@ class ScanningZoneManager:
         min_exit_frames: int = 4,
         track_ttl_sec: float = 2.0,
         uncertain_dir: str = "data/uncertain_samples",
+        save_uncertain: bool = True,
     ):
         self.zone_norm = zone_norm  # (x1_frac, y1_frac, x2_frac, y2_frac)
         self.min_stable_frames = min_stable_frames
         self.min_exit_frames = min_exit_frames
         self.track_ttl_sec = track_ttl_sec
+        self.save_uncertain = save_uncertain
         self.uncertain_dir = Path(uncertain_dir)
-        self.uncertain_dir.mkdir(parents=True, exist_ok=True)
+        if self.save_uncertain:
+            self.uncertain_dir.mkdir(parents=True, exist_ok=True)
 
         self.tracks: Dict[int, TrackState] = {}
         self.counts: Dict[str, int] = {
@@ -166,7 +169,7 @@ class ScanningZoneManager:
             "trigger": trigger,
         }
 
-        if event["status"] in ("REINSPECT", "UNKNOWN"):
+        if self.save_uncertain and event["status"] in ("REINSPECT", "UNKNOWN"):
             saved_path = self._save_uncertain_sample(frame, state.best_bbox, event)
             event["uncertain_saved_to"] = str(saved_path)
 

@@ -307,20 +307,43 @@ async def upload_review_image(event_id: int, file: UploadFile = File(...), db: S
     return event
 
 
+def _resolve_existing_upload(image_path: str | None) -> Path | None:
+    """Return the local Path if an upload exists inside UPLOAD_DIR, else None."""
+    if not image_path:
+        return None
+    filename = Path(image_path).name
+    if not filename or filename == ".gitkeep":
+        return None
+    candidate = (UPLOAD_DIR / filename).resolve()
+    if candidate.parent == UPLOAD_DIR.resolve() and candidate.is_file():
+        return candidate
+    return None
+
+
+def _serialize_detection(event: WasteEvent) -> DetectionResponse:
+    """Serialize WasteEvent while stripping broken ephemeral image_path links."""
+    dto = DetectionResponse.model_validate(event)
+    if dto.image_path and _resolve_existing_upload(dto.image_path) is None:
+        dto.image_path = None
+    return dto
+
+
 @app.get("/api/detections/recent", response_model=list[DetectionResponse], tags=["Detections"])
 def get_recent_detections(limit: int = Query(25, ge=1, le=200), db: Session = Depends(get_db)):
-    return db.query(WasteEvent).order_by(WasteEvent.timestamp.desc()).limit(limit).all()
+    rows = db.query(WasteEvent).order_by(WasteEvent.timestamp.desc()).limit(limit).all()
+    return [_serialize_detection(ev) for ev in rows]
 
 
 @app.get("/api/detections/failures", response_model=list[DetectionResponse], tags=["Detections"])
 def get_sorting_failures(limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db)):
-    return (
+    rows = (
         db.query(WasteEvent)
         .filter(WasteEvent.sorting_success == False)
         .order_by(WasteEvent.timestamp.desc())
         .limit(limit)
         .all()
     )
+    return [_serialize_detection(ev) for ev in rows]
 
 
 @app.get("/api/detections/uncertain", response_model=list[DetectionResponse], tags=["Detections"])
@@ -328,7 +351,8 @@ def get_uncertain_items(unreviewed_only: bool = True, db: Session = Depends(get_
     query = db.query(WasteEvent).filter(WasteEvent.is_uncertain == True)
     if unreviewed_only:
         query = query.filter(WasteEvent.reviewed == False)
-    return query.order_by(WasteEvent.timestamp.desc()).limit(100).all()
+    rows = query.order_by(WasteEvent.timestamp.desc()).limit(100).all()
+    return [_serialize_detection(ev) for ev in rows]
 
 
 @app.patch("/api/detections/{event_id}/review", response_model=DetectionResponse, tags=["Admin"])
@@ -355,13 +379,8 @@ async def review_uncertain_item(
 
 def _remove_event_image(image_path: str | None) -> None:
     """Safely remove an uploaded review image residing inside UPLOAD_DIR."""
-    if not image_path:
-        return
-    filename = Path(image_path).name
-    if not filename or filename == ".gitkeep":
-        return
-    candidate = (UPLOAD_DIR / filename).resolve()
-    if candidate.parent == UPLOAD_DIR.resolve() and candidate.is_file():
+    candidate = _resolve_existing_upload(image_path)
+    if candidate is not None:
         candidate.unlink(missing_ok=True)
 
 

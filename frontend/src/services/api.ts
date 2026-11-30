@@ -198,6 +198,11 @@ export const api = {
       method: "DELETE",
     }),
 
+  clearAllDetections: () =>
+    request<{ deleted: number }>("/api/detections", {
+      method: "DELETE",
+    }),
+
   deleteDetection: (eventId: number) =>
     request<{ deleted: number }>(`/api/detections/${eventId}`, {
       method: "DELETE",

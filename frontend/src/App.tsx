@@ -204,6 +204,15 @@ export default function App() {
     }
   };
 
+  const handleClearAllHistory = async () => {
+    try {
+      await api.clearAllDetections();
+      await loadAll();
+    } catch (err) {
+      handleActionError(err);
+    }
+  };
+
   const handleToggleEstop = async () => {
     try {
       const updated = controlState?.estop
@@ -389,10 +398,12 @@ export default function App() {
                   summary={summary}
                   uncertain={uncertain}
                   canOperate={canOperate}
+                  isAdmin={currentUser?.role === "admin"}
                   isSignedIn={Boolean(currentUser)}
                   onReview={handleReview}
                   onDeleteDetection={handleDeleteDetection}
                   onClearUncertain={handleClearUncertain}
+                  onClearAllHistory={handleClearAllHistory}
                 />
               )}
               {tab === "users" && (

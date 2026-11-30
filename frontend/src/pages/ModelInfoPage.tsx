@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { AnalyticsSummary, DetectionEvent, WasteCategory } from "../types/waste";
 import { API_BASE } from "../services/api";
@@ -10,22 +11,27 @@ interface Props {
   summary: AnalyticsSummary | null;
   uncertain: DetectionEvent[];
   canOperate: boolean;
+  isAdmin: boolean;
   isSignedIn: boolean;
   onReview: (id: number, cat: WasteCategory) => Promise<void>;
   onDeleteDetection: (id: number) => Promise<void>;
   onClearUncertain: () => Promise<void>;
+  onClearAllHistory: () => Promise<void>;
 }
 
 export default function ModelInfoPage({
   summary,
   uncertain,
   canOperate,
+  isAdmin,
   isSignedIn,
   onReview,
   onDeleteDetection,
   onClearUncertain,
+  onClearAllHistory,
 }: Props) {
   const conf = summary?.confidence_statistics;
+  const [hiddenImages, setHiddenImages] = useState<Record<number, boolean>>({});
 
   return (
     <div className="space-y-6">
@@ -53,15 +59,30 @@ export default function ModelInfoPage({
       <div className="bg-white p-5 rounded-xl border border-slate-200">
         <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
           <h3 className="font-semibold text-slate-800">Uncertain / Unknown Detections (Active Learning Queue)</h3>
-          {canOperate && uncertain.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void onClearUncertain()}
-              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-medium"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Clear All Images ({uncertain.length})
-            </button>
-          )}
+          <div className="flex items-center gap-2 flex-wrap">
+            {canOperate && uncertain.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void onClearUncertain()}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Clear All Images ({uncertain.length})
+              </button>
+            )}
+            {isAdmin && (summary?.total_waste_processed ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm("Delete ALL historical detection events and reset analytics counts?")) {
+                    void onClearAllHistory();
+                  }
+                }}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Reset All History
+              </button>
+            )}
+          </div>
         </div>
         {uncertain.length === 0 ? (
           <p className="text-sm text-slate-400">No unreviewed uncertain detections.</p>
@@ -69,8 +90,13 @@ export default function ModelInfoPage({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {uncertain.map((ev) => (
               <div key={ev.id} className="border border-slate-200 rounded-lg p-3 space-y-2">
-                {ev.image_path && (
-                  <img src={`${API_BASE}${ev.image_path}`} alt={ev.object_name} className="w-full h-36 object-cover rounded bg-slate-100" />
+                {ev.image_path && !hiddenImages[ev.id] && (
+                  <img
+                    src={`${API_BASE}${ev.image_path}`}
+                    alt={ev.object_name}
+                    onError={() => setHiddenImages((prev) => ({ ...prev, [ev.id]: true }))}
+                    className="w-full h-36 object-cover rounded bg-slate-100"
+                  />
                 )}
                 <div className="flex items-start justify-between gap-2">
                   <div>
