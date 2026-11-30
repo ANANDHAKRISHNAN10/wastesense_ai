@@ -57,6 +57,12 @@ def seed_initial_data():
             if not db.get(BinStatus, bin_id):
                 db.add(BinStatus(bin_id=bin_id, category_name=category))
 
+        existing_usernames = {
+            str(row[0]).strip().lower()
+            for row in db.query(User.username).all()
+            if row[0]
+        }
+
         # Preserve any legacy admin accounts created before multi-user migration.
         if inspect(engine).has_table("admin_users"):
             legacy_rows = db.execute(
@@ -64,7 +70,8 @@ def seed_initial_data():
             ).fetchall()
             for legacy_user, legacy_hash, legacy_active in legacy_rows:
                 norm_name = str(legacy_user).strip().lower()
-                if norm_name and not db.query(User.id).filter(func.lower(User.username) == norm_name).first():
+                if norm_name and norm_name not in existing_usernames:
+                    existing_usernames.add(norm_name)
                     db.add(
                         User(
                             username=norm_name,
@@ -77,7 +84,8 @@ def seed_initial_data():
                     )
 
         default_admin = DEFAULT_ADMIN_USER.strip().lower()
-        if not db.query(User).filter(func.lower(User.username) == default_admin).first():
+        if default_admin and default_admin not in existing_usernames:
+            existing_usernames.add(default_admin)
             db.add(
                 User(
                     username=default_admin,
