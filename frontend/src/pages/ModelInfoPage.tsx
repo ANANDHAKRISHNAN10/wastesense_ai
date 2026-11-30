@@ -8,11 +8,12 @@ const CATEGORIES: WasteCategory[] = [
 interface Props {
   summary: AnalyticsSummary | null;
   uncertain: DetectionEvent[];
-  isAdmin: boolean;
+  canOperate: boolean;
+  isSignedIn: boolean;
   onReview: (id: number, cat: WasteCategory) => Promise<void>;
 }
 
-export default function ModelInfoPage({ summary, uncertain, isAdmin, onReview }: Props) {
+export default function ModelInfoPage({ summary, uncertain, canOperate, isSignedIn, onReview }: Props) {
   const conf = summary?.confidence_statistics;
 
   return (
@@ -51,7 +52,7 @@ export default function ModelInfoPage({ summary, uncertain, isAdmin, onReview }:
                 )}
                 <div className="text-sm font-medium">{ev.object_name} ({(ev.confidence_score * 100).toFixed(1)}%)</div>
                 <div className="text-xs text-slate-500">Predicted: {ev.category}</div>
-                {isAdmin ? (
+                {canOperate ? (
                   <select
                     defaultValue=""
                     onChange={(e) => e.target.value && onReview(ev.id, e.target.value as WasteCategory)}
@@ -61,7 +62,11 @@ export default function ModelInfoPage({ summary, uncertain, isAdmin, onReview }:
                     {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
                   </select>
                 ) : (
-                  <p className="text-xs text-amber-600">Log in as Admin to relabel.</p>
+                  <p className="text-xs text-amber-600">
+                    {isSignedIn
+                      ? "Viewer role is read-only. Ask an Admin for Operator access."
+                      : "Sign in as Operator or Admin to relabel."}
+                  </p>
                 )}
               </div>
             ))}

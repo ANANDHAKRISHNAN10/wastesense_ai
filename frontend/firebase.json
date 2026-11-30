@@ -1,4 +1,20 @@
 {
+  "auth": {
+    "providers": {
+      "anonymous": false,
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "AI WasteSense",
+        "supportEmail": "anandhakrishnan00010@gmail.com",
+        "authorizedRedirectUris": [
+          "https://wastesense-ai-web26.firebaseapp.com/__/auth/handler",
+          "https://wastesense-ai-web26.web.app/__/auth/handler",
+          "https://wastesense-web-production.up.railway.app/__/auth/handler",
+          "http://localhost:5173"
+        ]
+      }
+    }
+  },
   "hosting": {
     "public": "dist",
     "ignore": [

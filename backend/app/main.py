@@ -9,20 +9,37 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func
+from sqlalchemy import func, inspect, text
 from sqlalchemy.orm import Session
 
-from app.auth import create_access_token, get_current_admin, hash_password, verify_password
+from app.auth import (
+    authenticate_local_user,
+    create_access_token,
+    get_current_user,
+    hash_password,
+    provision_or_link_firebase_user,
+    register_local_user,
+    require_admin,
+    require_operator,
+    verify_firebase_id_token,
+    verify_password,
+)
 from app.config import BIN_FULL_THRESHOLD_PCT, CORS_ORIGINS, DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER, UPLOAD_DIR
 from app.database import Base, SessionLocal, engine, get_db
-from app.models import AdminUser, BinStatus, WasteEvent
+from app.models import BinStatus, User, WasteEvent
 from app.schemas import (
+    AdminUserUpdate,
     BinSensorUpdate,
     BinStatusResponse,
     DetectionCreate,
     DetectionResponse,
+    FirebaseAuthRequest,
     ReviewCorrection,
     TokenResponse,
+    UserLoginRequest,
+    UserProfileUpdate,
+    UserResponse,
+    UserSignupRequest,
 )
 from app.ws_manager import ws_manager
 
@@ -40,8 +57,37 @@ def seed_initial_data():
             if not db.get(BinStatus, bin_id):
                 db.add(BinStatus(bin_id=bin_id, category_name=category))
 
-        if not db.query(AdminUser).filter(AdminUser.username == DEFAULT_ADMIN_USER).first():
-            db.add(AdminUser(username=DEFAULT_ADMIN_USER, hashed_password=hash_password(DEFAULT_ADMIN_PASS)))
+        # Preserve any legacy admin accounts created before multi-user migration.
+        if inspect(engine).has_table("admin_users"):
+            legacy_rows = db.execute(
+                text("SELECT username, hashed_password, is_active FROM admin_users")
+            ).fetchall()
+            for legacy_user, legacy_hash, legacy_active in legacy_rows:
+                norm_name = str(legacy_user).strip().lower()
+                if norm_name and not db.query(User.id).filter(func.lower(User.username) == norm_name).first():
+                    db.add(
+                        User(
+                            username=norm_name,
+                            full_name="Administrator",
+                            hashed_password=legacy_hash,
+                            auth_provider="local",
+                            role="admin",
+                            is_active=bool(legacy_active),
+                        )
+                    )
+
+        default_admin = DEFAULT_ADMIN_USER.strip().lower()
+        if not db.query(User).filter(func.lower(User.username) == default_admin).first():
+            db.add(
+                User(
+                    username=default_admin,
+                    full_name="System Admin",
+                    hashed_password=hash_password(DEFAULT_ADMIN_PASS),
+                    auth_provider="local",
+                    role="admin",
+                    is_active=True,
+                )
+            )
         db.commit()
     finally:
         db.close()
@@ -77,18 +123,117 @@ def health_check():
     return {"status": "ok"}
 
 
-# ---------------- AUTHENTICATION ----------------
+# ---------------- AUTHENTICATION & USERS ----------------
+
+def _build_auth_response(user: User) -> TokenResponse:
+    return TokenResponse(
+        access_token=create_access_token(user),
+        user=UserResponse.model_validate(user),
+    )
+
+
+@app.post("/api/auth/signup", response_model=TokenResponse, status_code=201, tags=["Authentication"])
+def signup_user(payload: UserSignupRequest, db: Session = Depends(get_db)):
+    user = register_local_user(
+        db,
+        username=payload.username,
+        email=payload.email,
+        password=payload.password,
+        full_name=payload.full_name,
+    )
+    return _build_auth_response(user)
+
+
+@app.post("/api/auth/login", response_model=TokenResponse, tags=["Authentication"])
+def login_json(payload: UserLoginRequest, db: Session = Depends(get_db)):
+    user = authenticate_local_user(db, payload.identifier, payload.password)
+    return _build_auth_response(user)
+
+
+@app.post("/api/auth/firebase", response_model=TokenResponse, tags=["Authentication"])
+def login_firebase(payload: FirebaseAuthRequest, db: Session = Depends(get_db)):
+    claims = verify_firebase_id_token(payload.id_token)
+    user = provision_or_link_firebase_user(
+        db,
+        claims,
+        preferred_username=payload.username,
+        preferred_full_name=payload.full_name,
+    )
+    return _build_auth_response(user)
+
 
 @app.post("/api/auth/token", response_model=TokenResponse, tags=["Authentication"])
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = (
-        db.query(AdminUser)
-        .filter(AdminUser.username == form_data.username, AdminUser.is_active == True)
-        .first()
-    )
-    if not user or not verify_password(form_data.password, user.hashed_password):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect username or password")
-    return TokenResponse(access_token=create_access_token(subject=user.username))
+    user = authenticate_local_user(db, form_data.username, form_data.password)
+    return _build_auth_response(user)
+
+
+@app.get("/api/auth/me", response_model=UserResponse, tags=["Authentication"])
+def get_me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+
+@app.patch("/api/auth/me", response_model=UserResponse, tags=["Authentication"])
+def update_me(
+    payload: UserProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if payload.full_name is not None:
+        current_user.full_name = payload.full_name.strip()
+
+    if payload.new_password is not None:
+        if current_user.hashed_password:
+            if not payload.current_password or not verify_password(payload.current_password, current_user.hashed_password):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+        current_user.hashed_password = hash_password(payload.new_password)
+        if current_user.auth_provider.startswith("firebase"):
+            current_user.auth_provider = "hybrid"
+
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@app.get("/api/auth/users", response_model=list[UserResponse], tags=["Admin"])
+def list_users(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return db.query(User).order_by(User.id.asc()).all()
+
+
+@app.patch("/api/auth/users/{user_id}", response_model=UserResponse, tags=["Admin"])
+def admin_update_user(
+    user_id: int,
+    payload: AdminUserUpdate,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if payload.is_active is False and target.id == current_admin.id:
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
+
+    will_be_active = target.is_active if payload.is_active is None else payload.is_active
+    new_role = target.role if payload.role is None else payload.role
+    if target.role == "admin" and (new_role != "admin" or not will_be_active):
+        active_admins = (
+            db.query(func.count(User.id))
+            .filter(User.role == "admin", User.is_active == True, User.id != target.id)
+            .scalar()
+            or 0
+        )
+        if active_admins == 0:
+            raise HTTPException(status_code=400, detail="At least one active admin account must remain")
+
+    if payload.role is not None:
+        target.role = payload.role
+    if payload.is_active is not None:
+        target.is_active = payload.is_active
+
+    db.commit()
+    db.refresh(target)
+    return target
 
 
 # ---------------- DETECTION INGESTION & REVIEW ----------------
@@ -172,7 +317,7 @@ async def review_uncertain_item(
     event_id: int,
     payload: ReviewCorrection,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_admin),
+    _: User = Depends(require_operator),
 ):
     event = db.get(WasteEvent, event_id)
     if not event:
@@ -225,7 +370,7 @@ async def update_bin_sensor(bin_id: int, payload: BinSensorUpdate, db: Session =
 async def reset_bin_capacity(
     bin_id: int,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_admin),
+    _: User = Depends(require_operator),
 ):
     bin_obj = db.get(BinStatus, bin_id)
     if not bin_obj:
@@ -399,14 +544,14 @@ async def update_hardware_heartbeat(connected: bool, mode: str = "simulated"):
 
 
 @app.post("/api/control/estop", tags=["Control"])
-async def trigger_estop(_: AdminUser = Depends(get_current_admin)):
+async def trigger_estop(_: User = Depends(require_operator)):
     control_state["estop"] = True
     await ws_manager.broadcast({"type": "SYSTEM_ESTOP", "data": control_state})
     return control_state
 
 
 @app.post("/api/control/resume", tags=["Control"])
-async def resume_system(_: AdminUser = Depends(get_current_admin)):
+async def resume_system(_: User = Depends(require_operator)):
     control_state["estop"] = False
     await ws_manager.broadcast({"type": "SYSTEM_RESUME", "data": control_state})
     return control_state
@@ -419,7 +564,7 @@ def clear_manual_sort():
 
 
 @app.post("/api/control/manual-sort/{bin_id}", tags=["Control"])
-def request_manual_sort(bin_id: int, _: AdminUser = Depends(get_current_admin)):
+def request_manual_sort(bin_id: int, _: User = Depends(require_operator)):
     if control_state["estop"]:
         raise HTTPException(status_code=409, detail="Cannot trigger manual sort while Emergency Stop is active")
     if not 1 <= bin_id <= 9:

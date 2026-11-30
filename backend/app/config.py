@@ -31,6 +31,7 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60")
 
 DEFAULT_ADMIN_USER = os.getenv("ADMIN_USERNAME", "admin")
 DEFAULT_ADMIN_PASS = os.getenv("ADMIN_PASSWORD", "wastesense123")
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "wastesense-ai-web26").strip()
 BIN_FULL_THRESHOLD_PCT = float(os.getenv("BIN_FULL_THRESHOLD_PCT", "85.0"))
 
 _raw_origins = os.getenv("CORS_ORIGINS", "*").strip()

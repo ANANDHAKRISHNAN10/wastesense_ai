@@ -10,7 +10,7 @@ interface Props {
   streamStatus: StreamStatus | null;
   controlState: ControlState | null;
   bins: BinStatus[];
-  isAdmin: boolean;
+  canOperate: boolean;
   onToggleEstop: () => Promise<void>;
   onManualSort: (binId: number) => Promise<void>;
 }
@@ -21,7 +21,7 @@ export default function LiveDetectionPage({
   streamStatus,
   controlState,
   bins,
-  isAdmin,
+  canOperate,
   onToggleEstop,
   onManualSort,
 }: Props) {
@@ -82,7 +82,7 @@ export default function LiveDetectionPage({
             <p className="text-sm text-slate-400">Waiting for next object in scanning zone...</p>
           )}
 
-          {isAdmin && (
+          {canOperate && (
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2.5">
               <div className="text-xs font-semibold uppercase text-slate-600 flex items-center gap-1.5">
                 <SlidersHorizontal className="w-3.5 h-3.5" /> Hardware Override

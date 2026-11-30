@@ -5,3 +5,4 @@ pwdlib[argon2]>=0.2.0
 python-multipart
 python-dotenv
 psycopg[binary]>=3.2.0
+google-auth[requests]>=2.30.0

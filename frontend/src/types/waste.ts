@@ -67,3 +67,23 @@ export interface StreamStatus {
   frame_count: number;
   last_frame_at: string | null;
 }
+
+export type UserRole = "admin" | "operator" | "viewer";
+
+export interface UserProfile {
+  id: number;
+  username: string;
+  email: string | null;
+  full_name: string;
+  auth_provider: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}

@@ -6,9 +6,11 @@ import {
   Trash2,
   Cpu,
   Settings,
+  Users,
   Leaf,
   LogIn,
   LogOut,
+  UserPlus,
   RefreshCw,
   OctagonAlert,
   Play,
@@ -21,16 +23,19 @@ import type {
   DetectionEvent,
   SegregationReport,
   StreamStatus,
+  UserProfile,
   WasteCategory,
 } from "./types/waste";
+import AuthModal, { type AuthMode } from "./components/AuthModal";
 import OverviewPage from "./pages/OverviewPage";
 import LiveDetectionPage from "./pages/LiveDetectionPage";
 import AnalyticsPage from "./pages/AnalyticsPage";
 import BinMonitoringPage from "./pages/BinMonitoringPage";
 import ModelInfoPage from "./pages/ModelInfoPage";
 import SettingsPage from "./pages/SettingsPage";
+import UsersPage from "./pages/UsersPage";
 
-type Tab = "overview" | "live" | "analytics" | "bins" | "model" | "settings";
+type Tab = "overview" | "live" | "analytics" | "bins" | "model" | "users" | "settings";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("overview");
@@ -47,11 +52,20 @@ export default function App() {
   const [controlState, setControlState] = useState<ControlState | null>(null);
   const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
 
-  const [isAdmin, setIsAdmin] = useState(api.isAuthenticated());
-  const [showLogin, setShowLogin] = useState(false);
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("");
-  const [loginError, setLoginError] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(api.getStoredUser());
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
+  const [authModalError, setAuthModalError] = useState<string | null>(null);
+
+  const canOperate = Boolean(
+    currentUser && currentUser.is_active && (currentUser.role === "admin" || currentUser.role === "operator")
+  );
+
+  const openAuth = (mode: AuthMode, initialError: string | null = null) => {
+    setAuthMode(mode);
+    setAuthModalError(initialError);
+    setShowAuthModal(true);
+  };
 
   const loadAll = useCallback(async () => {
     try {
@@ -87,7 +101,21 @@ export default function App() {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const initTimer = setTimeout(() => {
-      if (isMounted) void loadAll();
+      if (!isMounted) return;
+      void loadAll();
+      if (api.hasToken()) {
+        void api
+          .getMe()
+          .then((user) => {
+            if (isMounted) setCurrentUser(user);
+          })
+          .catch(() => {
+            if (isMounted) {
+              api.logout();
+              setCurrentUser(null);
+            }
+          });
+      }
     }, 0);
 
     const connectWs = () => {
@@ -133,25 +161,11 @@ export default function App() {
 
   const handleActionError = (err: unknown) => {
     if (err instanceof UnauthorizedError) {
-      setIsAdmin(false);
-      setShowLogin(true);
-      setLoginError(err.message);
+      setCurrentUser(null);
+      openAuth("login", err.message);
       return;
     }
     setError(err instanceof Error ? err.message : "Action failed.");
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError(null);
-    try {
-      await api.login(username, password);
-      setIsAdmin(true);
-      setShowLogin(false);
-      setPassword("");
-    } catch {
-      setLoginError("Invalid username or password.");
-    }
   };
 
   const handleEmptyBin = async (binId: number) => {
@@ -198,6 +212,7 @@ export default function App() {
     { id: "analytics", label: "Waste Analytics", icon: BarChart3 },
     { id: "bins", label: "Bin Monitoring", icon: Trash2 },
     { id: "model", label: "AI Model Info", icon: Cpu },
+    { id: "users", label: currentUser?.role === "admin" ? "Account & Users" : "Account", icon: Users },
     { id: "settings", label: "Settings", icon: Settings },
   ];
 
@@ -246,7 +261,7 @@ export default function App() {
             )}
           </div>
           <div className="flex items-center gap-2">
-            {isAdmin && controlState && (
+            {canOperate && controlState && (
               <button
                 onClick={handleToggleEstop}
                 className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-medium ${
@@ -261,14 +276,43 @@ export default function App() {
             <button onClick={() => void loadAll()} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg" title="Refresh">
               <RefreshCw className="w-4 h-4" />
             </button>
-            {isAdmin ? (
-              <button onClick={() => { api.logout(); setIsAdmin(false); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium">
-                <LogOut className="w-3.5 h-3.5" /> Logout Admin
-              </button>
+            {currentUser ? (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setTab("users")}
+                  className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium"
+                  title="Manage account"
+                >
+                  <span>@{currentUser.username}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-600/15 text-emerald-700 uppercase text-[10px] font-semibold">
+                    {currentUser.role}
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    api.logout();
+                    setCurrentUser(null);
+                  }}
+                  className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium"
+                >
+                  <LogOut className="w-3.5 h-3.5" /> Sign Out
+                </button>
+              </div>
             ) : (
-              <button onClick={() => { setLoginError(null); setShowLogin(true); }} className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium">
-                <LogIn className="w-3.5 h-3.5" /> Admin Login
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => openAuth("login")}
+                  className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium"
+                >
+                  <LogIn className="w-3.5 h-3.5" /> Sign In
+                </button>
+                <button
+                  onClick={() => openAuth("signup")}
+                  className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium"
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Sign Up
+                </button>
+              </div>
             )}
           </div>
         </header>
@@ -291,7 +335,7 @@ export default function App() {
           {controlState?.estop && (
             <div className="mb-4 p-3.5 rounded-xl bg-red-600 text-white text-sm font-medium flex items-center justify-between">
               <span>EMERGENCY STOP ACTIVE — Automated conveyor sorting is halted.</span>
-              {isAdmin && (
+              {canOperate && (
                 <button onClick={handleToggleEstop} className="px-3 py-1 rounded bg-white text-red-700 text-xs font-semibold hover:bg-red-50">
                   Resume Conveyor
                 </button>
@@ -315,37 +359,48 @@ export default function App() {
                   streamStatus={streamStatus}
                   controlState={controlState}
                   bins={bins}
-                  isAdmin={isAdmin}
+                  canOperate={canOperate}
                   onToggleEstop={handleToggleEstop}
                   onManualSort={handleManualSort}
                 />
               )}
               {tab === "analytics" && <AnalyticsPage summary={summary} dailyReport={dailyReport} weeklyReport={weeklyReport} />}
-              {tab === "bins" && <BinMonitoringPage bins={bins} isAdmin={isAdmin} onEmptyBin={handleEmptyBin} />}
-              {tab === "model" && <ModelInfoPage summary={summary} uncertain={uncertain} isAdmin={isAdmin} onReview={handleReview} />}
+              {tab === "bins" && <BinMonitoringPage bins={bins} canOperate={canOperate} onEmptyBin={handleEmptyBin} />}
+              {tab === "model" && (
+                <ModelInfoPage
+                  summary={summary}
+                  uncertain={uncertain}
+                  canOperate={canOperate}
+                  isSignedIn={Boolean(currentUser)}
+                  onReview={handleReview}
+                />
+              )}
+              {tab === "users" && (
+                <UsersPage
+                  key={`${currentUser?.id ?? "anon"}-${currentUser?.role ?? "none"}`}
+                  currentUser={currentUser}
+                  onUserUpdated={setCurrentUser}
+                  onOpenAuth={(mode) => openAuth(mode)}
+                />
+              )}
               {tab === "settings" && <SettingsPage wsConnected={wsConnected} controlState={controlState} streamStatus={streamStatus} />}
             </>
           )}
         </main>
       </div>
 
-      {showLogin && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <form onSubmit={handleLogin} className="bg-white rounded-xl p-6 w-full max-w-sm space-y-4 shadow-xl">
-            <h3 className="font-bold text-slate-900">Admin Authentication</h3>
-            {loginError && (
-              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                {loginError}
-              </div>
-            )}
-            <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" required />
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" required />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowLogin(false)} className="px-3 py-1.5 text-sm text-slate-600">Cancel</button>
-              <button type="submit" className="px-4 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">Sign In</button>
-            </div>
-          </form>
-        </div>
+      {showAuthModal && (
+        <AuthModal
+          key={`${authMode}-${authModalError || ""}`}
+          initialMode={authMode}
+          initialError={authModalError}
+          onClose={() => setShowAuthModal(false)}
+          onSuccess={(user) => {
+            setCurrentUser(user);
+            setShowAuthModal(false);
+            setAuthModalError(null);
+          }}
+        />
       )}
     </div>
   );

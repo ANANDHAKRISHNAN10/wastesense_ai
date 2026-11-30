@@ -3,11 +3,11 @@ import { Trash2, AlertCircle, RotateCcw } from "lucide-react";
 
 interface Props {
   bins: BinStatus[];
-  isAdmin: boolean;
+  canOperate: boolean;
   onEmptyBin: (binId: number) => Promise<void>;
 }
 
-export default function BinMonitoringPage({ bins, isAdmin, onEmptyBin }: Props) {
+export default function BinMonitoringPage({ bins, canOperate, onEmptyBin }: Props) {
   if (bins.length === 0) {
     return <div className="p-6 bg-white rounded-xl border border-slate-200 text-slate-500">No bin telemetry loaded.</div>;
   }
@@ -39,7 +39,7 @@ export default function BinMonitoringPage({ bins, isAdmin, onEmptyBin }: Props) 
             </span>
           </div>
 
-          {isAdmin && (
+          {canOperate && (
             <button
               onClick={() => onEmptyBin(bin.bin_id)}
               className="w-full py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-center gap-1.5 text-slate-700"
